@@ -561,3 +561,8 @@ fixture embeddings), Playwright smoke test for Review.
   rename support) go in PHASE0.md for the user to run on the Immich host.
 - Dockerfile and docker-compose.yml are written here but can only be built
   and run on a host with Docker.
+- UI uses SvelteKit 2 (not 3): SvelteKit 3 needs Node >= 22.17 and
+  Debian 13's apt Node is 20.19. Revisit when the Docker image picks a
+  newer Node.
+- Auth: with neither APP_PASSWORD nor AUTH_PROXY_HEADER set, the API
+  refuses requests unless AUTH_DISABLED=true (decided 2026-12-20).
