@@ -44,7 +44,8 @@ class TrackedTag(Base):
     method: Mapped[str] = mapped_column(String, default="auto")  # auto|centroid|logreg
     threshold: Mapped[float | None] = mapped_column(Float, nullable=True)  # None = auto
     max_suggestions_per_run: Mapped[int] = mapped_column(Integer, default=200)
-    include_descendants: Mapped[bool] = mapped_column(Boolean, default=True)
+    # Off by default: a parent tag learns only from its own photos (user's choice, 2026-12-20).
+    include_descendants: Mapped[bool] = mapped_column(Boolean, default=False)
     last_scored_seen_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     last_trained_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)

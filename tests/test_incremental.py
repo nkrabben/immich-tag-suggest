@@ -118,7 +118,7 @@ def test_late_embedding_is_scored_next_run(tracked):
 
 
 def test_newly_tracked_tag_gets_full_pass(tracked):
-    tracked.app.track(("Animals", tracked.w.tags["Animals"]))
+    tracked.app.track(("Animals", tracked.w.tags["Animals"]), include_descendants=True)
     tracked.run()
     assert tracked.stat("Dog").scored == 0
     animals = tracked.stat("Animals")

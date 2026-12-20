@@ -146,7 +146,8 @@ Dimension alone can't detect a model change (two CLIP models can both be
 
 ### Hierarchical tags
 - Immich tags are hierarchical ("Animals/Dog").
-- Per tracked tag, a setting include_descendants (default: true):
+- Per tracked tag, a setting include_descendants (default: false, the
+  user's choice on 2026-12-20: a parent learns only from its own photos):
   if true, positives = assets tagged with the tag or any descendant
   (via closure table); if false, only the tag itself.
 - Tags whose name ends in /suggested, and their assets, are ALWAYS excluded
@@ -191,7 +192,7 @@ tracked_tag
 - id, immich_tag_id (tag owner's tag), suggested_tag_id (nullable), name,
   enabled,
   method (auto|centroid|logreg), threshold (float, null = auto),
-  max_suggestions_per_run (default 200), include_descendants (default true),
+  max_suggestions_per_run (default 200), include_descendants (default false),
   last_scored_seen_at (null = never scored → full pass for this tag),
   created_at, last_trained_at, positive_count, negative_count,
   status (active|missing_in_immich)

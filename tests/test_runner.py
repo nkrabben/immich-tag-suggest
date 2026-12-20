@@ -68,7 +68,8 @@ def app(pg, world, tmp_path):
 
 @pytest.fixture
 def dog_run(app, world):
-    app.track(("Dog", world.tags["Dog"]), ("Animals", world.tags["Animals"]))
+    app.track(("Dog", world.tags["Dog"]))
+    app.track(("Animals", world.tags["Animals"]), include_descendants=True)
     run = app.run()
     assert run.status == "success", run.error_text
     return run
@@ -149,7 +150,6 @@ def test_hidden_trashed_and_deleted_users_never_appear(app, world, dog_run):
 def test_suggested_child_never_counts(app, world, dog_run):
     with app.sessions() as s:
         tag = s.scalar(select(TrackedTag).where(TrackedTag.name == "Dog"))
-    assert tag.include_descendants
     with app.provider.db() as db:
         pos = db.tag_asset_ids(world.a, world.tags["Dog"], include_descendants=True)
     assert not pos & set(world.groups["a_unrel"][:15])
@@ -160,8 +160,8 @@ def test_hierarchy_via_closure(app, world, dog_run):
     assert app.stat("Animals").positives == 15
 
 
-def test_no_descendants_means_too_few(app, world):
-    app.track(("Animals", world.tags["Animals"]), include_descendants=False)
+def test_parent_ignores_children_by_default(app, world):
+    app.track(("Animals", world.tags["Animals"]))
     run = app.run()
     assert run.status == "success"
     assert "needs more examples" in app.stat("Animals").error_text
@@ -228,7 +228,8 @@ def test_legacy_plural_schema_without_closure(pg, tmp_path):
         w.lib.load(c, legacy=True)
     app = App(pg, "legacy", w.a, tmp_path)
     try:
-        app.track(("Dog", w.tags["Dog"]), ("Animals", w.tags["Animals"]))
+        app.track(("Dog", w.tags["Dog"]))
+        app.track(("Animals", w.tags["Animals"]), include_descendants=True)
         run = app.run()
         assert run.status == "success", run.error_text
         assert run.clip_dim == 768
