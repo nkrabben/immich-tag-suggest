@@ -76,12 +76,12 @@ class Runner:
 
     # ---- entry points ---------------------------------------------------------
 
-    def start_background(self, trigger: str, full: bool) -> int:
+    def start_background(self, trigger: str, full: bool, tag_id: int | None = None) -> int:
         """Start a run in a thread; returns run id. Raises RunInProgress."""
         if not self.lock.acquire(blocking=False):
             raise RunInProgress()
         try:
-            run_id = self._create_run(trigger, full)
+            run_id = self._create_run(trigger, full, tag_id)
         except Exception:
             self.lock.release()
             raise
@@ -89,19 +89,23 @@ class Runner:
         t.start()
         return run_id
 
-    def run_now(self, trigger: str = "manual", full: bool = False) -> int:
+    def run_now(self, trigger: str = "manual", full: bool = False, tag_id: int | None = None) -> int:
         """Run synchronously (tests, CLI). Raises RunInProgress."""
         if not self.lock.acquire(blocking=False):
             raise RunInProgress()
-        run_id = self._create_run(trigger, full)
+        try:
+            run_id = self._create_run(trigger, full, tag_id)
+        except Exception:
+            self.lock.release()
+            raise
         self._run_locked(run_id)
         return run_id
 
     # ---- the run --------------------------------------------------------------
 
-    def _create_run(self, trigger: str, full: bool) -> int:
+    def _create_run(self, trigger: str, full: bool, tag_id: int | None = None) -> int:
         with self.sessions.begin() as s:
-            r = Run(trigger=trigger, full=full, started_at=utcnow(), status="running")
+            r = Run(trigger=trigger, full=full, tracked_tag_id=tag_id, started_at=utcnow(), status="running")
             s.add(r)
             s.flush()
             return r.id
@@ -341,10 +345,13 @@ class Runner:
 
     def _score_all(self, s: Session, db: ImmichDB, ctx: _Ctx) -> list[str]:
         run = ctx.run
+        only = ctx.run.tracked_tag_id  # one-tag run: shared steps above, scoring for this tag only
         if ctx.full:
-            s.execute(update(TrackedTag).values(last_scored_seen_at=None))
+            q = update(TrackedTag).values(last_scored_seen_at=None)
+            s.execute(q.where(TrackedTag.id == only) if only else q)
             s.commit()
-        tags = list(s.scalars(select(TrackedTag).where(TrackedTag.enabled, TrackedTag.status == "active")))
+        q = select(TrackedTag).where(TrackedTag.enabled, TrackedTag.status == "active")
+        tags = list(s.scalars(q.where(TrackedTag.id == only) if only else q))
         if not tags:
             return []
 

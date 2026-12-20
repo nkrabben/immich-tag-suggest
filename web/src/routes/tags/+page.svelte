@@ -145,6 +145,8 @@
       <div class="row">
         <a href="/api/tags/{t.id}/matches.csv" download>Export matches (CSV)</a>
         <div class="spacer"></div>
+        <button disabled={!t.enabled} title="Score new photos for this tag only"
+          onclick={() => act(() => api.post('/api/runs', { tag_id: t.id }), `Run started for ${t.name}`)}>Run</button>
         <button class="danger" onclick={() => confirm(`Stop tracking ${t.name}? Decisions are kept.`) && act(() => api.del(`/api/tags/${t.id}`))}>Stop tracking</button>
       </div>
     </article>

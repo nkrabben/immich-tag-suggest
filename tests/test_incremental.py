@@ -399,3 +399,43 @@ def test_turning_dry_run_off_requires_a_choice(client, live, choice):
             assert r.json()["discarded"] == 2 and c.mock.writes == []
         with c.ctx.sessions() as s:
             assert not list(s.scalars(select(PendingWrite).where(PendingWrite.status == "queued")))
+
+
+# ---- one-tag runs -------------------------------------------------------------------------
+
+def test_one_tag_run_scores_only_that_tag(tracked):
+    tracked.app.track(("Animals/Cat", tracked.w.tags["Animals/Cat"]))
+    with tracked.app.sessions() as s:
+        cat = s.scalar(select(TrackedTag.id).where(TrackedTag.name == "Animals/Cat"))
+    new = tracked.new_asset(tracked.w.a, tracked.dog_like())
+    rid = tracked.app.runner.run_now(tag_id=cat)
+    assert tracked.stat("Animals/Cat").run_id == rid
+    assert tracked.stat("Dog").run_id == 1  # Dog untouched...
+    tracked.run()  # ...and the next all-tags run still picks up the new photo for Dog
+    assert tracked.stat("Dog").scored == 1 and tracked.suggestion("Dog", new) is not None
+
+
+def test_one_tag_full_rescan_resets_only_that_tag(tracked):
+    tracked.app.track(("Animals/Cat", tracked.w.tags["Animals/Cat"]))
+    tracked.run()
+    with tracked.app.sessions() as s:
+        cat = s.scalar(select(TrackedTag).where(TrackedTag.name == "Animals/Cat"))
+    tracked.app.runner.run_now(full=True, tag_id=cat.id)
+    assert tracked.stat("Animals/Cat").scored > 500
+    with tracked.app.sessions() as s:
+        assert s.scalar(select(TrackedTag).where(TrackedTag.name == "Dog")).last_scored_seen_at is not None
+
+
+def test_run_api_with_tag(client, live):
+    with client(DRY_RUN="true") as c:
+        tid = c.post("/api/tags", json={"immich_tag_id": live.w.tags["Dog"]}).json()["id"]
+        assert c.post("/api/runs", json={"tag_id": 999}).status_code == 404
+        c.patch(f"/api/tags/{tid}", json={"enabled": False})
+        assert c.post("/api/runs", json={"tag_id": tid}).status_code == 409
+        c.patch(f"/api/tags/{tid}", json={"enabled": True})
+        rid = c.post("/api/runs", json={"tag_id": tid}).json()["id"]
+        c.ctx.runner.lock.acquire()  # wait for the background run
+        c.ctx.runner.lock.release()
+        r = c.get(f"/api/runs/{rid}").json()
+        assert r["tracked_tag_id"] == tid and r["tag_name"] == "Dog" and r["status"] == "success"
+        assert c.get("/api/runs").json()["items"][0]["tag_name"] == "Dog"

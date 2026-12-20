@@ -6,11 +6,11 @@
   const s = $derived(app.status);
   let starting = $state(false);
 
-  async function run(full: boolean) {
+  async function run(full: boolean, tag?: { id: number; name: string }) {
     starting = true;
     try {
-      await api.post('/api/runs', { full });
-      toast(full ? 'Full rescan started' : 'Run started');
+      await api.post('/api/runs', { full, tag_id: tag?.id ?? null });
+      toast(tag ? `Run started for ${tag.name}` : full ? 'Full rescan started' : 'Run started for all tags');
     } catch (e: any) {
       toast(e.status === 409 ? 'A run is already in progress' : e.message, 'error');
     } finally {
@@ -30,7 +30,7 @@
 <div class="row head">
   <h1>Dashboard</h1>
   <div class="spacer"></div>
-  <button class="primary" disabled={starting || !!s?.running_run_id} onclick={() => run(false)}>Run now</button>
+  <button class="primary" disabled={starting || !!s?.running_run_id} onclick={() => run(false)} title="Score new photos for every enabled tag">Run now</button>
   <button disabled={starting || !!s?.running_run_id} onclick={() => run(true)}>Full rescan</button>
 </div>
 
@@ -74,7 +74,12 @@
               <td>{t.name} {#if t.status === 'missing_in_immich'}<span class="pill failed">missing</span>{/if}</td>
               <td>{t.pending}</td>
               <td>{t.accept_rate == null ? '—' : `${Math.round(t.accept_rate * 100)}%`}</td>
-              <td class="right">{#if t.pending}<a href="/review?tag={t.id}"><button>Review</button></a>{/if}</td>
+              <td class="right">
+                {#if t.enabled && t.status === 'active'}
+                  <button disabled={starting || !!s.running_run_id} onclick={() => run(false, t)} title="Run this tag only">Run</button>
+                {/if}
+                {#if t.pending}<a href="/review?tag={t.id}"><button>Review</button></a>{/if}
+              </td>
             </tr>
           {/each}
         </tbody>

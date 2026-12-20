@@ -16,7 +16,7 @@ router = APIRouter(prefix="/api")
 def run_json(r: Run) -> dict:
     dur = (r.finished_at - r.started_at).total_seconds() if r.finished_at else None
     return {
-        "id": r.id, "trigger": r.trigger, "full": r.full, "status": r.status,
+        "id": r.id, "trigger": r.trigger, "full": r.full, "status": r.status, "tracked_tag_id": r.tracked_tag_id,
         "started_at": r.started_at.isoformat() + "Z", "finished_at": r.finished_at.isoformat() + "Z" if r.finished_at else None,
         "duration_s": dur, "assets_scanned": r.assets_scanned, "suggestions_created": r.suggestions_created,
         "error_text": r.error_text, "clip_dim": r.clip_dim, "model_fingerprint": r.model_fingerprint,
@@ -73,12 +73,20 @@ def status(ctx: Ctx = Depends(get_ctx)) -> dict:
 
 class StartRun(BaseModel):
     full: bool = False
+    tag_id: int | None = None  # None = all enabled tags
 
 
 @router.post("/runs", status_code=202)
 def start_run(body: StartRun, ctx: Ctx = Depends(get_ctx)) -> dict:
+    if body.tag_id is not None:
+        with ctx.sessions() as s:
+            t = s.get(TrackedTag, body.tag_id)
+            if t is None or t.status == "untracked":
+                raise HTTPException(404, "no such tracked tag")
+            if not t.enabled or t.status != "active":
+                raise HTTPException(409, f"“{t.name}” is disabled or missing in Immich")
     try:
-        rid = ctx.runner.start_background("manual", body.full)
+        rid = ctx.runner.start_background("manual", body.full, body.tag_id)
     except RunInProgress:
         raise HTTPException(409, "a run is already in progress")
     return {"id": rid}
@@ -94,7 +102,9 @@ def list_runs(limit: int = 50, before: int | None = None, ctx: Ctx = Depends(get
         rows = list(s.scalars(q))
         more = len(rows) > limit
         rows = rows[:limit]
-        return {"items": [run_json(r) for r in rows], "next": rows[-1].id if more else None}
+        names = dict(s.execute(select(TrackedTag.id, TrackedTag.name)).all())
+        return {"items": [{**run_json(r), "tag_name": names.get(r.tracked_tag_id)} for r in rows],
+                "next": rows[-1].id if more else None}
 
 
 @router.get("/runs/{run_id}")
@@ -105,7 +115,7 @@ def get_run(run_id: int, ctx: Ctx = Depends(get_ctx)) -> dict:
             raise HTTPException(404, "no such run")
         names = dict(s.execute(select(TrackedTag.id, TrackedTag.name)).all())
         stats = s.scalars(select(RunTagStat).where(RunTagStat.run_id == run_id).order_by(RunTagStat.id))
-        return {**run_json(r), "tags": [
+        return {**run_json(r), "tag_name": names.get(r.tracked_tag_id), "tags": [
             {"tracked_tag_id": st.tracked_tag_id, "name": names.get(st.tracked_tag_id), "method": st.method,
              "positives": st.positives, "negatives": st.negatives, "scored": st.scored, "suggested": st.suggested,
              "threshold_used": st.threshold_used, "cv_recall": st.cv_recall, "duration_ms": st.duration_ms,

@@ -4,11 +4,11 @@
 
   type Stat = { tracked_tag_id: number; name: string | null; method: string | null; positives: number; negatives: number;
     scored: number; suggested: number; threshold_used: number | null; cv_recall: number | null; duration_ms: number; error_text: string | null };
-  let run = $state<(Run & { tags: Stat[] }) | null>(null);
+  let run = $state<(Run & { tag_name: string | null; tags: Stat[] }) | null>(null);
   let err = $state('');
 
   $effect(() => {
-    api.get<Run & { tags: Stat[] }>(`/api/runs/${page.params.id}`).then((r) => (run = r), (e) => (err = e.message));
+    api.get<Run & { tag_name: string | null; tags: Stat[] }>(`/api/runs/${page.params.id}`).then((r) => (run = r), (e) => (err = e.message));
   });
   const pct = (v: number | null) => (v == null ? '—' : `${Math.round(v * 100)}%`);
 </script>
@@ -21,6 +21,7 @@
     <div><span class="muted">Started</span> {fmtTime(run.started_at)}</div>
     <div><span class="muted">Duration</span> {fmtDuration(run.duration_s)}</div>
     <div><span class="muted">Trigger</span> {run.trigger}{run.full ? ' (full)' : ''}</div>
+    <div><span class="muted">Tags</span> {run.tag_name ?? 'All enabled'}</div>
     <div><span class="muted">Scanned</span> {run.assets_scanned}</div>
     <div><span class="muted">Suggested</span> {run.suggestions_created}</div>
     <div><span class="muted">Immich</span> {run.immich_version ?? '—'} · CLIP {run.clip_dim ?? '?'}-d</div>
