@@ -349,7 +349,8 @@ class Runner:
             return []
 
         seen = dict(s.execute(select(EmbeddedAsset.asset_id, EmbeddedAsset.first_seen_at)).all())
-        eligible_ids = list(ctx.eligible.keys())
+        # Sorted so the seeded soft-negative sample is reproducible (DB row order is not).
+        eligible_ids = sorted(ctx.eligible)
 
         # Per-tag candidate lists, then one matrix for their union (spec §5).
         plans: dict[int, dict] = {}
