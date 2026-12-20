@@ -35,7 +35,9 @@ def create_app(cfg: config.Config | None = None, ctx: Ctx | None = None,
             log.error("%s", e)  # shown as a banner; the app still starts
         except Exception as e:  # DB down at startup: retry at the first run/request
             log.error("Immich DB not reachable at startup: %s", e)
+        ctx.scheduler.start()
         yield
+        ctx.scheduler.shutdown()
         ctx.provider.close()
 
     app = FastAPI(title="Immich Tag Suggester", lifespan=lifespan, docs_url=None, redoc_url=None,

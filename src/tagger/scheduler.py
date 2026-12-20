@@ -1,0 +1,111 @@
+"""Scheduled runs (spec §6): one cron job, read from settings."""
+
+from __future__ import annotations
+
+import logging
+from datetime import datetime, timedelta
+
+from apscheduler.schedulers.background import BackgroundScheduler
+from apscheduler.triggers.cron import CronTrigger
+from sqlalchemy.orm import Session, sessionmaker
+from tzlocal import get_localzone
+
+from .runner import Runner, RunInProgress
+from .state import get_setting
+
+log = logging.getLogger(__name__)
+JOB_ID = "scheduled-run"
+DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+
+
+def trigger(expr: str, tz=None) -> CronTrigger:
+    """Parse a 5-field crontab; raises ValueError with a readable message."""
+    if len(expr.split()) != 5:
+        raise ValueError("expected 5 fields: minute hour day-of-month month day-of-week")
+    try:
+        return CronTrigger.from_crontab(expr, timezone=tz or get_localzone())
+    except ValueError as e:
+        raise ValueError(f"invalid cron expression: {e}") from e
+
+
+def next_times(expr: str, n: int = 3, tz=None) -> list[datetime]:
+    t = trigger(expr, tz)
+    out: list[datetime] = []
+    prev = None
+    now = datetime.now(t.timezone)
+    for _ in range(n):
+        nxt = t.get_next_fire_time(prev, now)
+        if nxt is None:
+            break
+        out.append(nxt)
+        prev = nxt
+        now = nxt + timedelta(seconds=1)  # else the same time comes back
+    return out
+
+
+def describe(expr: str) -> str:
+    """Plain language for the common shapes; anything else is 'Custom schedule'."""
+    f = expr.split()
+    if len(f) != 5:
+        return "Invalid schedule"
+    mi, hr, dom, mon, dow = f
+
+    def at(h: str, m: str) -> str:
+        h_i, m_i = int(h), int(m)
+        suffix = "AM" if h_i < 12 else "PM"
+        h12 = h_i % 12 or 12
+        return f"{h12} {suffix}" if m_i == 0 else f"{h12}:{m_i:02d} {suffix}"
+
+    if mi.isdigit() and hr.isdigit() and dom == "*" and mon == "*":
+        when = at(hr, mi)
+        if dow == "*":
+            return f"Every day at {when}"
+        if dow == "1-5":
+            return f"Weekdays at {when}"
+        if dow in ("0,6", "6,0"):
+            return f"Weekends at {when}"
+        if dow.isdigit() and int(dow) <= 7:
+            return f"Every {DAYS[int(dow) % 7]} at {when}"
+    if mi.isdigit() and hr.startswith("*/") and dom == mon == dow == "*":
+        return f"Every {hr[2:]} hours, at minute {int(mi)}"
+    if mi.isdigit() and hr == "*" and dom == mon == dow == "*":
+        return f"Every hour, at minute {int(mi)}"
+    if mi.startswith("*/") and hr == dom == mon == dow == "*":
+        return f"Every {mi[2:]} minutes"
+    return "Custom schedule"
+
+
+class Scheduler:
+    def __init__(self, runner: Runner, sessions: sessionmaker[Session]):
+        self.runner = runner
+        self.sessions = sessions
+        self.sched = BackgroundScheduler(timezone=get_localzone())
+
+    def start(self) -> None:
+        with self.sessions() as s:
+            expr = get_setting(s, "schedule_cron")
+        try:
+            self.reschedule(expr)
+        except ValueError as e:
+            log.error("schedule %r not usable, scheduled runs are off: %s", expr, e)
+        self.sched.start()
+
+    def reschedule(self, expr: str) -> None:
+        # coalesce + max_instances=1: a missed or slow run never stacks up.
+        self.sched.add_job(self.fire, trigger(expr), id=JOB_ID, replace_existing=True,
+                           coalesce=True, max_instances=1, misfire_grace_time=3600)
+
+    def fire(self) -> int | None:
+        try:
+            return self.runner.run_now(trigger="schedule")
+        except RunInProgress:
+            log.info("scheduled run skipped: a run is already in progress")
+            return None
+
+    def next_run(self) -> datetime | None:
+        job = self.sched.get_job(JOB_ID)
+        return getattr(job, "next_run_time", None) if job else None
+
+    def shutdown(self) -> None:
+        if self.sched.running:
+            self.sched.shutdown(wait=False)

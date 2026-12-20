@@ -13,6 +13,7 @@ from ..config import Config
 from ..immich_api import ImmichAPI
 from ..immich_db import Provider
 from ..runner import Runner
+from ..scheduler import Scheduler
 from ..writes import Writer, remember_owner
 
 
@@ -24,6 +25,7 @@ class Ctx:
     api: ImmichAPI
     writer: Writer
     runner: Runner
+    scheduler: Scheduler
 
     def owners(self, asset_ids):
         with self.provider.db() as db:
@@ -46,9 +48,10 @@ def build(cfg: Config, immich_client: httpx.Client | None = None, sqlite_path: s
     sessions = state.session_factory(state.make_engine(sqlite_path or cfg.sqlite_path))
     provider = Provider(cfg.db_conninfo)
     api = ImmichAPI(cfg.immich_url, cfg.immich_api_key, client=immich_client)
-    ctx = Ctx(cfg, sessions, provider, api, None, None)  # type: ignore[arg-type]
+    ctx = Ctx(cfg, sessions, provider, api, None, None, None)  # type: ignore[arg-type]
     ctx.writer = Writer(cfg, api, ctx.owners)
     ctx.runner = Runner(sessions, provider, api, ctx.writer)
+    ctx.scheduler = Scheduler(ctx.runner, sessions)
     return ctx
 
 

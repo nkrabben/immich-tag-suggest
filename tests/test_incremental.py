@@ -1,0 +1,401 @@
+"""Phase 3 acceptance (spec §10): incremental runs, tag tracking, model
+changes, scheduler and settings. Each test gets its own library database
+that it may change, as Immich would between runs."""
+
+from __future__ import annotations
+
+import itertools
+import uuid
+from datetime import UTC, datetime
+
+import numpy as np
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import select
+
+from tagger import config, scheduler, state
+from tagger.api.context import build
+from tagger.app import create_app
+from tagger.state import Decision, DiscoveredTag, EmbeddedAsset, PendingWrite, Suggestion, TrackedTag
+from tests.mock_immich import MockImmich
+from tests.test_runner import App
+from tests.world import build_world
+
+_n = itertools.count()
+
+
+class Live:
+    """A world loaded into its own database, plus a superuser connection
+    standing in for Immich changing its own data."""
+
+    def __init__(self, pg, tmp_path):
+        self.name = f"live{next(_n)}"
+        self.w = build_world(n=1600, seed=11)
+        pg.create_db(self.name)
+        self.su = pg.connect(self.name)
+        self.w.lib.load(self.su)
+        from pgvector.psycopg import register_vector
+        register_vector(self.su)
+        self.app = App(pg, self.name, self.w.a, tmp_path)
+
+    def stat(self, tag):
+        return self.app.stat(tag)
+
+    def run(self, full=False, ok=("success",)):
+        r = self.app.run(full=full)
+        assert r.status in ok, r.error_text
+        return r
+
+    def suggestion(self, tag, asset):
+        return next((s for s in self.app.suggestions(tag) if s.asset_id == asset), None)
+
+    def new_asset(self, owner, vec=None, created=None) -> str:
+        aid = str(uuid.uuid4())
+        self.su.execute('INSERT INTO asset (id, "ownerId", "createdAt", "fileCreatedAt", "originalPath") '
+                        "VALUES (%s, %s, %s, %s, %s)",
+                        (aid, owner, created or datetime.now(UTC), created or datetime.now(UTC), f"/x/{aid}.jpg"))
+        if vec is not None:
+            self.embed(aid, vec)
+        return aid
+
+    def embed(self, aid, vec):
+        self.su.execute('INSERT INTO smart_search ("assetId", embedding) VALUES (%s, %s)', (aid, vec))
+
+    def dog_like(self, k=0) -> np.ndarray:
+        # Centre of the tagged dogs, nudged: clearly a dog, not a duplicate.
+        v = np.mean([self.w.lib.assets[a].vec for a in self.w.groups["dog_tagged"]], axis=0)
+        v = v + np.random.default_rng(k).normal(scale=0.01, size=v.shape)
+        return (v / np.linalg.norm(v)).astype(np.float32)
+
+    def close(self):
+        self.app.provider.close()
+        self.su.close()
+
+
+@pytest.fixture
+def live(pg, tmp_path):
+    lv = Live(pg, tmp_path)
+    yield lv
+    lv.close()
+
+
+@pytest.fixture
+def tracked(live):
+    live.app.track(("Dog", live.w.tags["Dog"]))
+    live.run()
+    return live
+
+
+def n_eligible(live) -> int:
+    with live.app.sessions() as s:
+        return len(list(s.scalars(select(EmbeddedAsset.asset_id))))
+
+
+# ---- incremental --------------------------------------------------------------------
+
+def test_second_run_scores_only_new_photos(tracked):
+    first = tracked.stat("Dog").scored
+    assert first > 500
+    tracked.run()
+    assert tracked.stat("Dog").scored == 0
+    a = tracked.new_asset(tracked.w.a, tracked.dog_like())
+    b = tracked.new_asset(tracked.w.b, tracked.dog_like(1))
+    tracked.run()
+    st = tracked.stat("Dog")
+    assert st.scored == 2 and st.suggested == 2
+    assert tracked.suggestion("Dog", a).writable and not tracked.suggestion("Dog", b).writable
+
+
+def test_late_embedding_is_scored_next_run(tracked):
+    # Uploaded long ago (old createdAt), embedding computed only now.
+    aid = tracked.new_asset(tracked.w.a, None, created=datetime(2020, 1, 1, tzinfo=UTC))
+    tracked.run()
+    assert tracked.stat("Dog").scored == 0
+    tracked.embed(aid, tracked.dog_like())
+    tracked.run()
+    assert tracked.stat("Dog").scored == 1
+    assert tracked.suggestion("Dog", aid) is not None
+
+
+def test_newly_tracked_tag_gets_full_pass(tracked):
+    tracked.app.track(("Animals", tracked.w.tags["Animals"]))
+    tracked.run()
+    assert tracked.stat("Dog").scored == 0
+    animals = tracked.stat("Animals")
+    assert animals.positives == 15
+    assert animals.scored == n_eligible(tracked) - 15
+
+
+def test_full_rescan_rescores_everything(tracked):
+    before = {s.asset_id for s in tracked.app.suggestions("Dog")}
+    tracked.run(full=True)
+    st = tracked.stat("Dog")
+    # Already-suggested photos are not candidates again; everything else is.
+    assert st.scored == n_eligible(tracked) - st.positives - len(before)
+
+
+# ---- tag tracking --------------------------------------------------------------------
+
+def test_new_immich_tag_shows_as_new(tracked):
+    tid = str(uuid.uuid4())
+    tracked.su.execute('INSERT INTO tag (id, "userId", value) VALUES (%s, %s, %s)', (tid, tracked.w.a, "Beach"))
+    # Another user's new tag never shows up.
+    tracked.su.execute('INSERT INTO tag (id, "userId", value) VALUES (%s, %s, %s)',
+                       (str(uuid.uuid4()), tracked.w.b, "Mountains"))
+    tracked.run()
+    with tracked.app.sessions() as s:
+        d = s.get(DiscoveredTag, tid)
+        names = set(s.scalars(select(DiscoveredTag.name)))
+    assert d is not None and d.status == "new"
+    assert "Mountains" not in names
+
+
+def test_auto_track(tracked):
+    with tracked.app.sessions.begin() as s:
+        state.set_setting(s, "auto_track_min_photos", 10)
+    tid = str(uuid.uuid4())
+    tracked.su.execute('INSERT INTO tag (id, "userId", value) VALUES (%s, %s, %s)', (tid, tracked.w.a, "Cats"))
+    with tracked.su.cursor() as c:
+        c.executemany('INSERT INTO tag_asset ("assetsId", "tagsId") VALUES (%s, %s)',
+                      [(a, tid) for a in tracked.w.groups["a_cat"][:12]])
+    tracked.su.execute("INSERT INTO tag_closure VALUES (%s, %s)", (tid, tid))
+    tracked.run()
+    with tracked.app.sessions() as s:
+        t = s.scalar(select(TrackedTag).where(TrackedTag.immich_tag_id == tid))
+        assert t is not None and t.enabled
+        assert s.get(DiscoveredTag, tid).status == "tracked"
+    assert tracked.stat("Cats").positives == 12  # scored in the same run
+    # Already-discovered tags over the bar are tracked too; "Animals" has no
+    # photos of its own (counts are direct), so it stays new.
+    with tracked.app.sessions() as s:
+        assert s.scalar(select(TrackedTag).where(TrackedTag.name == "Animals/Cat")) is not None
+        assert s.get(DiscoveredTag, tracked.w.tags["Animals"]).status == "new"
+
+
+def test_deleted_tag_goes_missing_and_keeps_decisions(tracked):
+    sg = tracked.app.suggestions("Dog")[0]
+    with tracked.app.sessions.begin() as s:
+        s.add(Decision(tracked_tag_id=sg.tracked_tag_id, asset_id=sg.asset_id, label="negative", source="review"))
+    tid = tracked.w.tags["Dog"]
+    tracked.su.execute('DELETE FROM tag_asset WHERE "tagsId" IN (SELECT id FROM tag WHERE id = %s OR "parentId" = %s)',
+                       (tid, tid))
+    tracked.su.execute('DELETE FROM tag_closure WHERE id_ancestor = %s OR id_descendant IN '
+                       '(SELECT id FROM tag WHERE id = %s OR "parentId" = %s)', (tid, tid, tid))
+    tracked.su.execute('DELETE FROM tag WHERE "parentId" = %s', (tid,))
+    tracked.su.execute("DELETE FROM tag WHERE id = %s", (tid,))
+    tracked.run()
+    with tracked.app.sessions() as s:
+        t = s.scalar(select(TrackedTag).where(TrackedTag.immich_tag_id == tid))
+        assert t.status == "missing_in_immich" and not t.enabled
+        assert s.scalar(select(Decision).where(Decision.tracked_tag_id == t.id)) is not None
+    assert tracked.stat("Dog").run_id == 1  # not scored again
+
+
+def test_renamed_tag_updates_name(tracked):
+    tracked.su.execute("UPDATE tag SET value = 'Dogs' WHERE id = %s", (tracked.w.tags["Dog"],))
+    tracked.run()
+    with tracked.app.sessions() as s:
+        assert s.scalar(select(TrackedTag.name).where(TrackedTag.immich_tag_id == tracked.w.tags["Dog"])) == "Dogs"
+
+
+def test_tagged_in_immich_counts_as_accepted(tracked):
+    own = next(s for s in tracked.app.suggestions("Dog") if s.writable)
+    other = next(s for s in tracked.app.suggestions("Dog") if not s.writable)
+    tracked.su.execute('INSERT INTO tag_asset ("assetsId", "tagsId") VALUES (%s, %s), (%s, %s)',
+                       (own.asset_id, tracked.w.tags["Dog"], other.asset_id, tracked.w.tags["Dog"]))
+    tracked.run()
+    assert tracked.suggestion("Dog", own.asset_id).status == "accepted"
+    # Own photos only (spec §6 step 6); Bob's stays pending.
+    assert tracked.suggestion("Dog", other.asset_id).status == "pending"
+    with tracked.app.sessions() as s:
+        d = s.scalar(select(Decision).where(Decision.asset_id == own.asset_id))
+    assert d.label == "positive" and d.source == "immich_tag"
+
+
+# ---- expiry and model changes ----------------------------------------------------------
+
+def test_trashed_or_hidden_suggestion_expires(tracked):
+    sugg = tracked.app.suggestions("Dog")
+    trash, hide, keep = sugg[0].asset_id, sugg[1].asset_id, sugg[2].asset_id
+    tracked.su.execute('UPDATE asset SET "deletedAt" = now() WHERE id = %s', (trash,))
+    tracked.su.execute("UPDATE asset SET visibility = 'hidden' WHERE id = %s", (hide,))
+    tracked.run()
+    assert tracked.suggestion("Dog", trash).status == "expired"
+    assert tracked.suggestion("Dog", hide).status == "expired"
+    assert tracked.suggestion("Dog", keep).status == "pending"
+
+
+def _new_model(live, dim=None):
+    """Replace every embedding, as re-running smart search with a new CLIP model would."""
+    rng = np.random.default_rng(99)
+    rot = None
+    if dim is None:
+        rot, _ = np.linalg.qr(rng.normal(size=(live.w.lib.dim, live.w.lib.dim)))
+    rows = live.su.execute('SELECT "assetId", embedding FROM smart_search').fetchall()
+    if dim is not None:
+        live.su.execute("DROP TABLE smart_search")
+        live.su.execute(f'CREATE TABLE smart_search ("assetId" uuid PRIMARY KEY, embedding vector({dim}) NOT NULL)')
+        proj = rng.normal(size=(live.w.lib.dim, dim))
+    else:
+        live.su.execute("DELETE FROM smart_search")
+    with live.su.cursor() as c:
+        c.executemany('INSERT INTO smart_search ("assetId", embedding) VALUES (%s, %s)',
+                      [(a, (e.to_numpy() @ (rot if rot is not None else proj)).astype(np.float32)) for a, e in rows])
+
+
+@pytest.mark.parametrize("dim", [None, 256], ids=["same-dim", "new-dim"])
+def test_model_change_forces_full_run(tracked, dim):
+    old = [s.asset_id for s in tracked.app.suggestions("Dog")]
+    _new_model(tracked, dim)
+    r = tracked.run()
+    assert r.clip_dim == (dim or 512)
+    with tracked.app.sessions() as s:
+        assert state.get_setting(s, "banner_model_changed_at")
+        rows = {sg.asset_id: sg for sg in s.scalars(select(Suggestion))}
+    # Old suggestions were expired; those the new model likes again are back
+    # as pending from this run, the rest stay expired.
+    assert all(rows[a].status == "expired" or rows[a].run_id == r.id for a in old)
+    assert all(sg.run_id == r.id for sg in rows.values() if sg.status == "pending")
+    if dim is None:  # a rotation keeps cosines, so most of the same photos come back
+        # (not all: the soft-negative sample is seeded by run id, so the threshold moves a bit)
+        assert sum(rows[a].status == "pending" for a in old) >= 0.5 * len(old)
+    st = tracked.stat("Dog")
+    assert st.run_id == r.id and st.scored == n_eligible(tracked) - st.positives
+    assert st.suggested > 0
+    # The run after that is incremental again.
+    tracked.run()
+    assert tracked.stat("Dog").scored == 0
+
+
+def test_deleted_fingerprint_asset_is_not_a_model_change(tracked):
+    with tracked.app.sessions() as s:
+        ids = state.get_setting(s, "fingerprint_asset_ids")
+    tracked.su.execute('DELETE FROM smart_search WHERE "assetId" = %s', (ids[0],))
+    tracked.su.execute('DELETE FROM asset_file WHERE "assetId" = %s', (ids[0],))
+    tracked.su.execute('DELETE FROM tag_asset WHERE "assetsId" = %s', (ids[0],))
+    tracked.su.execute("DELETE FROM asset WHERE id = %s", (ids[0],))
+    tracked.run()
+    with tracked.app.sessions() as s:
+        assert not state.get_setting(s, "banner_model_changed_at")
+        new_ids = state.get_setting(s, "fingerprint_asset_ids")
+    assert ids[0] not in new_ids and len(new_ids) == 5
+
+
+def test_regenerating_embeddings_skips_scoring(tracked):
+    tracked.app.mock.smart_search_active = True
+    tracked.new_asset(tracked.w.a, tracked.dog_like())
+    _new_model(tracked)  # half-done regeneration must not look like a model change yet
+    r = tracked.run(ok=("partial",))
+    assert "regenerated" in r.error_text
+    assert tracked.stat("Dog").run_id == 1
+    with tracked.app.sessions() as s:
+        assert not state.get_setting(s, "banner_model_changed_at")
+        assert state.get_setting(s, "embeddings_regenerating")
+    tracked.app.mock.smart_search_active = False
+    tracked.run()
+    with tracked.app.sessions() as s:
+        assert not state.get_setting(s, "embeddings_regenerating")
+        assert state.get_setting(s, "banner_model_changed_at")
+
+
+# ---- scheduler and settings -------------------------------------------------------------
+
+def test_describe_cron():
+    assert scheduler.describe("0 3 * * *") == "Every day at 3 AM"
+    assert scheduler.describe("30 22 * * 1-5") == "Weekdays at 10:30 PM"
+    assert scheduler.describe("0 0 * * 0") == "Every Sunday at 12 AM"
+    assert scheduler.describe("15 */6 * * *") == "Every 6 hours, at minute 15"
+    assert scheduler.describe("0 3 1 * *") == "Custom schedule"
+    with pytest.raises(ValueError):
+        scheduler.trigger("0 25 * * *")
+    with pytest.raises(ValueError):
+        scheduler.trigger("every day")
+    t = scheduler.next_times("0 3 * * *")
+    assert len(t) == 3 and len({x.date() for x in t}) == 3 and all(x.hour == 3 for x in t)
+
+
+@pytest.fixture
+def client(pg, live, tmp_path):
+    def make(**env):
+        cfg = config.load({**pg.env(live.name), "IMMICH_API_KEY": "test-key", "IMMICH_URL": "http://immich",
+                           "DATA_DIR": str(tmp_path / f"d{next(_n)}"), "AUTH_DISABLED": "true", **env})
+        mock = MockImmich(owner_id=live.w.a)
+        dog = live.w.tags["Dog"]
+        mock.tags[dog] = {"id": dog, "name": "Dog", "value": "Dog", "parentId": None}
+        ctx = build(cfg, mock.client())
+        ctx.api.backoff_base = 0
+        c = TestClient(create_app(cfg, ctx, web_dir=None))
+        c.ctx, c.mock = ctx, mock
+        return c
+    return make
+
+
+def test_schedule_setting_reschedules(client):
+    with client(DRY_RUN="true") as c:
+        assert c.get("/api/status").json()["next_run"].endswith(":00")  # 03:00 by default
+        assert c.put("/api/settings", json={"schedule_cron": "0 25 * * *"}).status_code == 422
+        r = c.put("/api/settings", json={"schedule_cron": "30 4 * * 1-5"})
+        assert r.status_code == 200 and r.json()["schedule_cron"] == "30 4 * * 1-5"
+        nxt = datetime.fromisoformat(c.get("/api/status").json()["next_run"])
+        assert (nxt.hour, nxt.minute) == (4, 30) and nxt.isoweekday() <= 5
+        p = c.get("/api/settings/cron-preview", params={"expr": "30 4 * * 1-5"}).json()
+        assert p["valid"] and p["description"] == "Weekdays at 4:30 AM" and len(p["next"]) == 3
+        assert not c.get("/api/settings/cron-preview", params={"expr": "nope"}).json()["valid"]
+
+
+def test_scheduled_fire_runs_and_skips_when_busy(client, live):
+    with client(DRY_RUN="true") as c:
+        rid = c.ctx.scheduler.fire()
+        assert c.get(f"/api/runs/{rid}").json()["trigger"] == "schedule"
+        c.ctx.runner.lock.acquire()
+        try:
+            assert c.ctx.scheduler.fire() is None
+        finally:
+            c.ctx.runner.lock.release()
+
+
+def test_other_settings(client):
+    with client(DRY_RUN="true") as c:
+        r = c.put("/api/settings", json={"auto_track_min_photos": 20, "show_suggested_in_immich": True})
+        assert r.json()["auto_track_min_photos"] == 20 and r.json()["show_suggested_in_immich"] is True
+        assert c.put("/api/settings", json={"auto_track_min_photos": None}).json()["auto_track_min_photos"] is None
+        assert c.put("/api/settings", json={"auto_track_min_photos": 0}).status_code == 422
+        assert c.put("/api/settings", json={"dry_run": None}).status_code == 422
+
+
+def test_dry_run_forced_cannot_be_turned_off(client):
+    with client(DRY_RUN="true") as c:
+        r = c.put("/api/settings", json={"dry_run": False, "queued_writes": "discard"})
+        assert r.status_code == 409 and "DRY_RUN" in r.json()["detail"]
+        assert c.get("/api/settings").json()["dry_run"] is True
+
+
+def _queue_two_accepts(c, live):
+    c.post("/api/tags", json={"immich_tag_id": live.w.tags["Dog"]})
+    c.ctx.runner.run_now()
+    tag = c.get("/api/tags").json()[0]["id"]
+    items = c.get(f"/api/tags/{tag}/suggestions").json()["items"]
+    mine = [i for i in items if i["writable"]][:2]
+    c.post("/api/suggestions/decide", json={"ids": [i["id"] for i in mine], "decision": "accept"})
+    return {i["asset_id"] for i in mine}
+
+
+@pytest.mark.parametrize("choice", ["apply", "discard"])
+def test_turning_dry_run_off_requires_a_choice(client, live, choice):
+    # Mock Immich only (spec §10): DRY_RUN env not forcing, the setting starts on.
+    with client(DRY_RUN="false") as c:
+        assets = _queue_two_accepts(c, live)
+        assert c.mock.writes == []
+        r = c.put("/api/settings", json={"dry_run": False})
+        assert r.status_code == 409 and "2 queued" in r.json()["detail"]
+        assert c.get("/api/settings").json()["dry_run"] is True  # nothing changed
+        r = c.put("/api/settings", json={"dry_run": False, "queued_writes": choice})
+        assert r.status_code == 200 and r.json()["dry_run"] is False
+        if choice == "apply":
+            assert r.json()["applied"] == {"applied": 2, "failed": 0}
+            [(method, path, ids)] = c.mock.writes
+            assert (method, path, set(ids)) == ("PUT", f"/api/tags/{live.w.tags['Dog']}/assets", assets)
+        else:
+            assert r.json()["discarded"] == 2 and c.mock.writes == []
+        with c.ctx.sessions() as s:
+            assert not list(s.scalars(select(PendingWrite).where(PendingWrite.status == "queued")))

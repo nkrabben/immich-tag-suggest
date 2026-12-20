@@ -62,7 +62,7 @@ def status(ctx: Ctx = Depends(get_ctx)) -> dict:
         return {
             "last_run": run_json(last) if last else None,
             "running_run_id": ctx.runner.current_run_id,
-            "next_run": None,  # scheduler arrives in Phase 3
+            "next_run": nr.isoformat() if (nr := ctx.scheduler.next_run()) else None,
             "pending_total": sum(t["pending"] for t in per_tag),
             "new_tags": new_tags,
             "tags": per_tag,

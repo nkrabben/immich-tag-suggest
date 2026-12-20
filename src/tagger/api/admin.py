@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
-from ..state import PendingWrite, TrackedTag, all_settings
+from .. import scheduler as sched
+from ..state import PendingWrite, TrackedTag, all_settings, set_setting
 from ..writes import SafetyError
 from .context import Ctx, get_ctx
 
@@ -75,3 +79,63 @@ def get_settings(ctx: Ctx = Depends(get_ctx)) -> dict:
     out["env"] = {"dry_run_forced": c.dry_run_forced, "immich_url": c.immich_url,
                   "immich_public_url": c.immich_public_url, "api_key_set": bool(c.immich_api_key)}
     return out
+
+
+class SettingsIn(BaseModel):
+    schedule_cron: str | None = None
+    show_suggested_in_immich: bool | None = None
+    auto_track_min_photos: int | None = Field(default=None, ge=1)  # explicit null = off
+    dry_run: bool | None = None
+    # Required when turning dry run off with changes queued (spec §3).
+    queued_writes: Literal["apply", "discard"] | None = None
+
+
+@router.put("/settings")
+def put_settings(body: SettingsIn, ctx: Ctx = Depends(get_ctx)) -> dict:
+    sent = body.model_fields_set
+    for f in ("schedule_cron", "show_suggested_in_immich", "dry_run"):
+        if f in sent and getattr(body, f) is None:
+            raise HTTPException(422, f"{f} can't be null")
+    if "schedule_cron" in sent:
+        try:
+            sched.trigger(body.schedule_cron)  # type: ignore[arg-type]
+        except ValueError as e:
+            raise HTTPException(422, str(e))
+
+    result: dict = {}
+    try:
+        with ctx.sessions.begin() as s:
+            if "schedule_cron" in sent:
+                set_setting(s, "schedule_cron", body.schedule_cron.strip())  # type: ignore[union-attr]
+            if "show_suggested_in_immich" in sent:
+                set_setting(s, "show_suggested_in_immich", body.show_suggested_in_immich)
+            if "auto_track_min_photos" in sent:
+                set_setting(s, "auto_track_min_photos", body.auto_track_min_photos)
+            if "dry_run" in sent:
+                if body.dry_run is False and ctx.cfg.dry_run_forced:
+                    raise HTTPException(409, "Dry run is forced on by the DRY_RUN environment variable")
+                was = ctx.writer.dry_run(s)
+                set_setting(s, "dry_run", body.dry_run)
+                s.flush()  # writer.dry_run() and apply_queue() read it back
+                if was and body.dry_run is False:
+                    queued = len(ctx.writer.queued(s))
+                    if queued and body.queued_writes is None:
+                        raise HTTPException(409, f"{queued} queued changes: choose apply or discard")
+                    if body.queued_writes == "apply":
+                        result["applied"] = ctx.writer.apply_queue(s)
+                    elif body.queued_writes == "discard":
+                        result["discarded"] = ctx.writer.discard_queue(s)
+    except SafetyError as e:
+        raise HTTPException(409, str(e))
+    if "schedule_cron" in sent:
+        ctx.scheduler.reschedule(body.schedule_cron.strip())  # type: ignore[union-attr]
+    return {**get_settings(ctx), **result}
+
+
+@router.get("/settings/cron-preview")
+def cron_preview(expr: str) -> dict:
+    try:
+        nxt = sched.next_times(expr)
+    except ValueError as e:
+        return {"valid": False, "error": str(e), "description": None, "next": []}
+    return {"valid": True, "error": None, "description": sched.describe(expr), "next": [t.isoformat() for t in nxt]}
