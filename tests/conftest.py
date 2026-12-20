@@ -53,3 +53,18 @@ def writer(cfg, api, owners):
 
 def new_id() -> str:
     return str(uuid.uuid4())
+
+
+# ---- Postgres-backed fixtures (tests/pg.py) -----------------------------------
+
+@pytest.fixture(scope="session")
+def pg():
+    from tests.pg import PgServer, pg_bindir
+
+    bindir = pg_bindir()
+    if bindir is None:
+        pytest.skip("Postgres binaries not installed (initdb not found)")
+    server = PgServer(bindir)
+    server.start()
+    yield server
+    server.stop()
