@@ -359,7 +359,9 @@ class Runner:
             decided = dict(
                 s.execute(select(Decision.asset_id, Decision.label).where(Decision.tracked_tag_id == tag.id)).all()
             )
-            suggested = set(s.scalars(select(Suggestion.asset_id).where(Suggestion.tracked_tag_id == tag.id)))
+            # Expired suggestions (trashed then restored, model change) may come back.
+            suggested = set(s.scalars(select(Suggestion.asset_id).where(
+                Suggestion.tracked_tag_id == tag.id, Suggestion.status != "expired")))
             wm = tag.last_scored_seen_at
             cands = [
                 a for a, t in seen.items()
@@ -406,8 +408,10 @@ class Runner:
         pos_ids = set(plan["positives"]) | {a for a, l in decided.items() if l == "positive"}
         hard_ids = {a for a, l in decided.items() if l == "negative"} - pos_ids
 
-        pos = self._vectors(db, list(pos_ids), mat, row)
-        hard = self._vectors(db, list(hard_ids), mat, row)
+        # Sorted: set order varies per process (hash seed), and it decides the
+        # CV folds, so unsorted the auto threshold differed between restarts.
+        pos = self._vectors(db, sorted(pos_ids), mat, row)
+        hard = self._vectors(db, sorted(hard_ids), mat, row)
         tag.positive_count, tag.negative_count = len(pos), len(hard)
         stat.positives = len(pos)
         if len(pos) < scorer.MIN_POSITIVES:
@@ -433,14 +437,17 @@ class Runner:
         keep = np.flatnonzero(scores >= res.threshold)
         keep = keep[np.argsort(-scores[keep], kind="stable")][: tag.max_suggestions_per_run]
 
-        new = [
-            Suggestion(
-                tracked_tag_id=tag.id, asset_id=cand[i], owner_id=ctx.eligible[cand[i]],
-                writable=ctx.eligible[cand[i]] == ctx.owner_id, score=float(scores[i]),
-                run_id=ctx.run.id, status="pending",
-            )
-            for i in keep
-        ]
+        expired = {sg.asset_id: sg for sg in s.scalars(select(Suggestion).where(
+            Suggestion.tracked_tag_id == tag.id, Suggestion.status == "expired",
+            Suggestion.asset_id.in_([cand[i] for i in keep])))}
+        new = []
+        for i in keep:
+            a = cand[i]
+            sg = expired.get(a) or Suggestion(tracked_tag_id=tag.id, asset_id=a)
+            sg.owner_id, sg.writable = ctx.eligible[a], ctx.eligible[a] == ctx.owner_id
+            sg.score, sg.run_id, sg.status = float(scores[i]), ctx.run.id, "pending"
+            sg.created_at, sg.decided_at, sg.mirrored = utcnow(), None, False
+            new.append(sg)
         s.add_all(new)
         stat.suggested = len(new)
         tag.last_scored_seen_at = max(seen[a] for a in cand)
