@@ -1,0 +1,157 @@
+<script lang="ts">
+  import '../app.css';
+  import { page } from '$app/state';
+  import { onMount } from 'svelte';
+  import { api } from '$lib/api';
+  import { app, refreshStatus, toasts } from '$lib/stores.svelte';
+
+  let { children } = $props();
+
+  type Session = { mode: string; authenticated: boolean };
+  let session = $state<Session | null>(null);
+  let password = $state('');
+  let loginError = $state('');
+  let menuOpen = $state(false);
+
+  const nav = [
+    { href: '/', label: 'Dashboard', icon: 'M3 13h8V3H3zm0 8h8v-6H3zm10 0h8V11h-8zm0-18v6h8V3z' },
+    { href: '/review', label: 'Review', icon: 'M4 4h7v7H4zm9 0h7v7h-7zM4 13h7v7H4zm9 0h7v7h-7z' },
+    { href: '/tags', label: 'Tags', icon: 'M21.4 11.6l-9-9A2 2 0 0011 2H4a2 2 0 00-2 2v7c0 .6.2 1.1.6 1.4l9 9a2 2 0 002.8 0l7-7a2 2 0 000-2.8zM6.5 8A1.5 1.5 0 118 6.5 1.5 1.5 0 016.5 8z' },
+    { href: '/runs', label: 'Runs', icon: 'M13 3a9 9 0 00-9 9H1l3.9 3.9L9 12H6a7 7 0 112 4.9l-1.4 1.4A9 9 0 1013 3zm-1 5v5l4.3 2.5.7-1.2-3.5-2.1V8z' },
+    { href: '/settings', label: 'Settings', icon: 'M19.4 13a7.5 7.5 0 000-2l2.1-1.6-2-3.5-2.5 1a7.3 7.3 0 00-1.7-1L15 3h-4l-.4 2.9a7.3 7.3 0 00-1.7 1l-2.5-1-2 3.5L6.6 11a7.5 7.5 0 000 2l-2.1 1.6 2 3.5 2.5-1c.5.4 1.1.7 1.7 1L11 21h4l.4-2.9c.6-.3 1.2-.6 1.7-1l2.5 1 2-3.5zM13 15.5a3.5 3.5 0 110-7 3.5 3.5 0 010 7z' }
+  ];
+
+  async function loadSession() {
+    session = await api.get<Session>('/api/session');
+    if (session.authenticated) refreshStatus();
+  }
+
+  async function login(e: Event) {
+    e.preventDefault();
+    loginError = '';
+    try {
+      await api.post('/api/login', { password });
+      password = '';
+      await loadSession();
+    } catch (err: any) {
+      loginError = err.message;
+    }
+  }
+
+  onMount(() => {
+    loadSession();
+    const onUnauth = () => loadSession();
+    window.addEventListener('tagger:unauthorized', onUnauth);
+    const t = setInterval(() => session?.authenticated && refreshStatus(), 15000);
+    return () => {
+      window.removeEventListener('tagger:unauthorized', onUnauth);
+      clearInterval(t);
+    };
+  });
+
+  const active = (href: string) => (href === '/' ? page.url.pathname === '/' : page.url.pathname.startsWith(href));
+</script>
+
+{#if session === null}
+  <div class="center muted">Loading…</div>
+{:else if session.mode === 'unconfigured'}
+  <div class="center card narrow">
+    <h1>No login configured</h1>
+    <p>Set <code>APP_PASSWORD</code> (or <code>AUTH_PROXY_HEADER</code> behind a reverse proxy) and restart.
+      To run without a login on a trusted network, set <code>AUTH_DISABLED=true</code>.</p>
+  </div>
+{:else if !session.authenticated}
+  <form class="center card narrow" onsubmit={login}>
+    <h1>Tag Suggester</h1>
+    {#if session.mode === 'password'}
+      <input type="password" placeholder="Password" bind:value={password} autocomplete="current-password" />
+      <button class="primary" type="submit">Log in</button>
+      {#if loginError}<p class="err">{loginError}</p>{/if}
+    {:else}
+      <p>Log in through your reverse proxy.</p>
+    {/if}
+  </form>
+{:else}
+  <div class="shell">
+    <header>
+      <button class="icon menu" aria-label="Menu" onclick={() => (menuOpen = !menuOpen)}>☰</button>
+      <a class="brand" href="/">
+        <img src="/favicon.svg" alt="" width="24" height="24" /> Tag Suggester
+      </a>
+      <div class="spacer"></div>
+      {#if app.status?.dry_run.on}
+        <span class="pill dry" title="Nothing is written to Immich while dry run is on">Dry run</span>
+      {/if}
+    </header>
+    <nav class={{ open: menuOpen }}>
+      {#each nav as n}
+        <a href={n.href} class={{ active: active(n.href) }} onclick={() => (menuOpen = false)}>
+          <svg viewBox="0 0 24 24" width="20" height="20"><path fill="currentColor" d={n.icon} /></svg>
+          {n.label}
+          {#if n.href === '/review' && app.status?.pending_total}
+            <span class="count">{app.status.pending_total}</span>
+          {/if}
+        </a>
+      {/each}
+    </nav>
+    <main>
+      {#if app.status}
+        {#each app.status.banners as b (b.id)}
+          <div class="banner {b.kind}" data-banner={b.id}>
+            {b.message}
+            {#if b.id === 'dry_run' && app.status.dry_run.queued}
+              <a href="/settings#queue">See queued changes</a>
+            {/if}
+          </div>
+        {/each}
+      {/if}
+      {@render children()}
+    </main>
+  </div>
+{/if}
+
+<div class="toasts" aria-live="polite">
+  {#each toasts as t (t.id)}
+    <div class="toast {t.kind}">{t.text}</div>
+  {/each}
+</div>
+
+<style>
+  .center { margin: 15vh auto; text-align: center; }
+  .narrow { max-width: 420px; display: flex; flex-direction: column; gap: .75rem; padding: 2rem; }
+  .err { color: var(--bad); margin: 0; }
+  .shell {
+    display: grid; grid-template-columns: var(--sidebar) 1fr; grid-template-rows: 64px 1fr;
+    min-height: 100vh;
+  }
+  header {
+    grid-column: 1 / -1; display: flex; align-items: center; gap: .75rem; padding: 0 1rem;
+    border-bottom: 1px solid var(--border); position: sticky; top: 0; background: var(--bg); z-index: 20;
+  }
+  .brand { display: flex; align-items: center; gap: .5rem; font-weight: 600; font-size: 1.1rem; color: var(--text); text-decoration: none; }
+  .menu { display: none; border: none; font-size: 1.3rem; background: none; }
+  .pill.dry { background: var(--primary-soft); color: var(--primary); }
+  nav { padding: .75rem .5rem; display: flex; flex-direction: column; gap: 2px; position: sticky; top: 64px; align-self: start; }
+  nav a {
+    display: flex; align-items: center; gap: .9rem; padding: .7rem 1rem; border-radius: 0 999px 999px 0;
+    color: var(--text); text-decoration: none; font-size: .95rem;
+  }
+  nav a:hover { background: var(--panel); }
+  nav a.active { background: var(--primary-soft); color: var(--primary); font-weight: 500; }
+  .count { margin-left: auto; font-size: .75rem; background: var(--primary); color: var(--primary-fg); border-radius: 999px; padding: 0 .5rem; }
+  main { padding: 1.25rem 1.5rem 4rem; min-width: 0; }
+  .banner { border-radius: 10px; padding: .6rem 1rem; margin-bottom: .75rem; display: flex; gap: 1rem; align-items: center; }
+  .banner.error { background: color-mix(in srgb, var(--bad) 15%, transparent); color: var(--bad); }
+  .banner.warning { background: color-mix(in srgb, var(--warn) 15%, transparent); }
+  .banner.info { background: var(--primary-soft); }
+  .toasts { position: fixed; top: 4.5rem; right: 1rem; display: flex; flex-direction: column; gap: .5rem; z-index: 100; }
+  .toast { background: var(--text); color: var(--bg); padding: .6rem 1rem; border-radius: 10px; box-shadow: 0 4px 14px #0004; }
+  .toast.error { background: var(--bad); color: #fff; }
+  @media (max-width: 800px) {
+    .shell { grid-template-columns: 1fr; }
+    .menu { display: block; }
+    nav { display: none; position: fixed; top: 64px; left: 0; bottom: 0; width: var(--sidebar); background: var(--bg); z-index: 30; border-right: 1px solid var(--border); }
+    nav.open { display: flex; }
+    main { padding: 1rem; }
+  }
+</style>
