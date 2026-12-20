@@ -172,7 +172,10 @@ class Runner:
                 assert run is not None
                 run.status = "failed"
                 run.error_text = f"{type(e).__name__}: {e}"
-                if not isinstance(e, SchemaError):
+                if isinstance(e, SchemaError):
+                    # Saved again: the rollback above discarded the first write.
+                    set_setting(s, "schema_error", str(e))
+                else:
                     run.error_text += "\n" + traceback.format_exc(limit=5)
             run.finished_at = utcnow()
             s.commit()

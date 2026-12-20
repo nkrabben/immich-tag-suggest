@@ -100,6 +100,11 @@ class ImmichTag:
     photo_count: int
 
 
+def _np(v) -> np.ndarray:
+    """pgvector >= 0.4 loads Vector objects; older versions load ndarrays."""
+    return v.to_numpy() if hasattr(v, "to_numpy") else np.asarray(v, dtype=np.float32)
+
+
 def connect(conninfo: str) -> psycopg.Connection:
     conn = psycopg.connect(conninfo, autocommit=True)
     register_vector(conn)
@@ -335,7 +340,7 @@ class ImmichDB:
                 cur.execute(q, params)
                 while rows := cur.fetchmany(BATCH):
                     out_ids.extend(str(r[0]) for r in rows)
-                    parts.append(np.stack([r[1] for r in rows]).astype(np.float32, copy=False))
+                    parts.append(np.stack([_np(r[1]) for r in rows]).astype(np.float32, copy=False))
         if not parts:
             return [], np.zeros((0, self.s.dim), dtype=np.float32)
         mat = np.concatenate(parts)
@@ -356,7 +361,7 @@ class ImmichDB:
         )
         with self.conn.cursor(binary=True) as cur:
             cur.execute(q, {"ids": [uuid.UUID(i) for i in asset_ids]})
-            return {str(a): np.asarray(e, dtype=np.float32) for a, e in cur.fetchall()}
+            return {str(a): _np(e).astype(np.float32, copy=False) for a, e in cur.fetchall()}
 
     def pick_fingerprint_assets(self, n: int = 5) -> list[str]:
         s = self.s
