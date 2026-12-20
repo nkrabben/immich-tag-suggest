@@ -2,11 +2,11 @@
   import { onMount } from 'svelte';
   import { api, fmtDuration, fmtTime, type Run } from '$lib/api';
 
-  let runs = $state<(Run & { tag_name: string | null })[]>([]);
+  let runs = $state<(Run & { tag_names: string[] | null })[]>([]);
   let next = $state<number | null>(null);
 
   async function load(before?: number) {
-    const r = await api.get<{ items: (Run & { tag_name: string | null })[]; next: number | null }>(`/api/runs${before ? `?before=${before}` : ''}`);
+    const r = await api.get<{ items: (Run & { tag_names: string[] | null })[]; next: number | null }>(`/api/runs${before ? `?before=${before}` : ''}`);
     runs = before ? [...runs, ...r.items] : r.items;
     next = r.next;
   }
@@ -23,7 +23,7 @@
           <tr>
             <td><a href="/runs/{r.id}">{fmtTime(r.started_at)}</a></td>
             <td>{r.trigger}{r.full ? ' (full)' : ''}</td>
-            <td>{r.tag_name ?? 'All'}</td>
+            <td>{r.tag_names?.join(', ') ?? 'All'}</td>
             <td><span class="pill {r.status}">{r.status}</span></td>
             <td>{r.assets_scanned}</td><td>{r.suggestions_created}</td><td>{fmtDuration(r.duration_s)}</td>
           </tr>

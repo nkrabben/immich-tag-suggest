@@ -47,13 +47,13 @@ export interface Run {
 }
 export interface TagCounts { pending: number; accepted: number; rejected: number; accept_rate: number | null }
 export interface Status {
-  last_run: Run | null; running_run_id: number | null; next_run: string | null; pending_total: number;
-  new_tags: number; tags: ({ id: number; name: string; enabled: boolean; status: string } & TagCounts)[];
+  last_run: Run | null; running_run_id: number | null; next_run: string | null; nightly_tags: number; pending_total: number;
+  new_tags: number; tags: ({ id: number; name: string; enabled: boolean; status: string; scheduled: boolean } & TagCounts)[];
   dry_run: { on: boolean; forced: boolean; queued: number }; banners: Banner[];
 }
 export interface Tag extends TagCounts {
   id: number; immich_tag_id: string; name: string; enabled: boolean; status: string; method: string;
-  threshold: number | null; max_suggestions_per_run: number; include_descendants: boolean;
+  threshold: number | null; max_suggestions_per_run: number; include_descendants: boolean; scheduled: boolean;
   positive_count: number; negative_count: number; last_trained_at: string | null;
   last_run: { method: string | null; threshold_used: number | null; cv_recall: number | null; error_text: string | null } | null;
 }

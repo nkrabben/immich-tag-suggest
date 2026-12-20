@@ -62,6 +62,8 @@
 {#if st}
   <section class="card">
     <h2>Schedule</h2>
+    <p class="muted small">Scheduled runs only cover tags with <strong>Nightly</strong> turned on (on the <a href="/tags">Tags</a> page).
+      With none, nothing runs on its own.</p>
     <div class="row">
       <input type="text" class="cron" bind:value={cron} oninput={loadPreview} aria-label="Cron expression" spellcheck="false" />
       <button class="primary" disabled={busy || !preview?.valid || cron === st.schedule_cron} onclick={() => save({ schedule_cron: cron })}>Save</button>

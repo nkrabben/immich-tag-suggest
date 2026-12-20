@@ -330,9 +330,14 @@ def client(pg, live, tmp_path):
     return make
 
 
-def test_schedule_setting_reschedules(client):
+def test_schedule_setting_reschedules(client, live):
     with client(DRY_RUN="true") as c:
-        assert c.get("/api/status").json()["next_run"].endswith(":00")  # 03:00 by default
+        tid = c.post("/api/tags", json={"immich_tag_id": live.w.tags["Dog"]}).json()["id"]
+        st = c.get("/api/status").json()
+        assert st["next_run"] is None and st["nightly_tags"] == 0  # nothing runs on its own by default
+        assert c.patch(f"/api/tags/{tid}", json={"scheduled": True}).json()["scheduled"] is True
+        st = c.get("/api/status").json()
+        assert st["next_run"].endswith(":00") and st["nightly_tags"] == 1  # 03:00 by default
         assert c.put("/api/settings", json={"schedule_cron": "0 25 * * *"}).status_code == 422
         r = c.put("/api/settings", json={"schedule_cron": "30 4 * * 1-5"})
         assert r.status_code == 200 and r.json()["schedule_cron"] == "30 4 * * 1-5"
@@ -343,10 +348,22 @@ def test_schedule_setting_reschedules(client):
         assert not c.get("/api/settings/cron-preview", params={"expr": "nope"}).json()["valid"]
 
 
-def test_scheduled_fire_runs_and_skips_when_busy(client, live):
+def test_scheduled_fire_runs_nightly_tags_only(client, live):
     with client(DRY_RUN="true") as c:
+        dog = c.post("/api/tags", json={"immich_tag_id": live.w.tags["Dog"]}).json()["id"]
+        c.post("/api/tags", json={"immich_tag_id": live.w.tags["Animals/Cat"]})
+        assert c.ctx.scheduler.fire() is None  # no nightly tags: no run at all
+        assert c.get("/api/runs").json()["items"] == []
+        c.patch(f"/api/tags/{dog}", json={"scheduled": True})
         rid = c.ctx.scheduler.fire()
-        assert c.get(f"/api/runs/{rid}").json()["trigger"] == "schedule"
+        r = c.get(f"/api/runs/{rid}").json()
+        assert r["trigger"] == "schedule" and r["tag_names"] == ["Dog"]
+        assert [t["name"] for t in r["tags"]] == ["Dog"]
+        c.ctx.runner.lock.acquire()
+        try:
+            assert c.ctx.scheduler.fire() is None  # busy: skipped, not queued
+        finally:
+            c.ctx.runner.lock.release()
         c.ctx.runner.lock.acquire()
         try:
             assert c.ctx.scheduler.fire() is None
@@ -401,14 +418,14 @@ def test_turning_dry_run_off_requires_a_choice(client, live, choice):
             assert not list(s.scalars(select(PendingWrite).where(PendingWrite.status == "queued")))
 
 
-# ---- one-tag runs -------------------------------------------------------------------------
+# ---- chosen-tag runs -------------------------------------------------------------------------
 
 def test_one_tag_run_scores_only_that_tag(tracked):
     tracked.app.track(("Animals/Cat", tracked.w.tags["Animals/Cat"]))
     with tracked.app.sessions() as s:
         cat = s.scalar(select(TrackedTag.id).where(TrackedTag.name == "Animals/Cat"))
     new = tracked.new_asset(tracked.w.a, tracked.dog_like())
-    rid = tracked.app.runner.run_now(tag_id=cat)
+    rid = tracked.app.runner.run_now(tag_ids=[cat])
     assert tracked.stat("Animals/Cat").run_id == rid
     assert tracked.stat("Dog").run_id == 1  # Dog untouched...
     tracked.run()  # ...and the next all-tags run still picks up the new photo for Dog
@@ -420,22 +437,30 @@ def test_one_tag_full_rescan_resets_only_that_tag(tracked):
     tracked.run()
     with tracked.app.sessions() as s:
         cat = s.scalar(select(TrackedTag).where(TrackedTag.name == "Animals/Cat"))
-    tracked.app.runner.run_now(full=True, tag_id=cat.id)
+    tracked.app.runner.run_now(full=True, tag_ids=[cat.id])
     assert tracked.stat("Animals/Cat").scored > 500
     with tracked.app.sessions() as s:
         assert s.scalar(select(TrackedTag).where(TrackedTag.name == "Dog")).last_scored_seen_at is not None
 
 
-def test_run_api_with_tag(client, live):
+def test_run_api_with_chosen_tags(client, live):
     with client(DRY_RUN="true") as c:
-        tid = c.post("/api/tags", json={"immich_tag_id": live.w.tags["Dog"]}).json()["id"]
-        assert c.post("/api/runs", json={"tag_id": 999}).status_code == 404
-        c.patch(f"/api/tags/{tid}", json={"enabled": False})
-        assert c.post("/api/runs", json={"tag_id": tid}).status_code == 409
-        c.patch(f"/api/tags/{tid}", json={"enabled": True})
-        rid = c.post("/api/runs", json={"tag_id": tid}).json()["id"]
+        dog = c.post("/api/tags", json={"immich_tag_id": live.w.tags["Dog"]}).json()["id"]
+        cat = c.post("/api/tags", json={"immich_tag_id": live.w.tags["Animals/Cat"]}).json()["id"]
+        c.post("/api/tags", json={"immich_tag_id": live.w.tags["Animals"]})
+        assert c.post("/api/runs", json={"tag_ids": [dog, 999]}).status_code == 404
+        assert c.post("/api/runs", json={"tag_ids": []}).status_code == 422
+        c.patch(f"/api/tags/{cat}", json={"enabled": False})
+        assert c.post("/api/runs", json={"tag_ids": [dog, cat]}).status_code == 409
+        c.patch(f"/api/tags/{cat}", json={"enabled": True})
+        rid = c.post("/api/runs", json={"tag_ids": [cat, dog]}).json()["id"]
         c.ctx.runner.lock.acquire()  # wait for the background run
         c.ctx.runner.lock.release()
         r = c.get(f"/api/runs/{rid}").json()
-        assert r["tracked_tag_id"] == tid and r["tag_name"] == "Dog" and r["status"] == "success"
-        assert c.get("/api/runs").json()["items"][0]["tag_name"] == "Dog"
+        assert r["tag_ids"] == sorted([dog, cat]) and r["status"] == "success"
+        assert sorted(t["name"] for t in r["tags"]) == ["Animals/Cat", "Dog"]  # not Animals
+        assert sorted(c.get("/api/runs").json()["items"][0]["tag_names"]) == ["Animals/Cat", "Dog"]
+        all_id = c.post("/api/runs", json={}).json()["id"]
+        c.ctx.runner.lock.acquire()
+        c.ctx.runner.lock.release()
+        assert c.get(f"/api/runs/{all_id}").json()["tag_names"] is None  # all enabled tags

@@ -567,3 +567,7 @@ fixture embeddings), Playwright smoke test for Review.
   newer Node.
 - Auth: with neither APP_PASSWORD nor AUTH_PROXY_HEADER set, the API
   refuses requests unless AUTH_DISABLED=true (decided 2026-12-20).
+- Runs (user's choice, 2026-12-20): by default runs happen only when the
+  user starts one, for the tags they tick (or all enabled tags). Each
+  tracked tag has a Nightly flag (default off); the scheduled run covers
+  only those tags, and does nothing if none are set.

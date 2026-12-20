@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
 from ..runner import RunInProgress, counts_by_status
@@ -16,12 +16,17 @@ router = APIRouter(prefix="/api")
 def run_json(r: Run) -> dict:
     dur = (r.finished_at - r.started_at).total_seconds() if r.finished_at else None
     return {
-        "id": r.id, "trigger": r.trigger, "full": r.full, "status": r.status, "tracked_tag_id": r.tracked_tag_id,
+        "id": r.id, "trigger": r.trigger, "full": r.full, "status": r.status, "tag_ids": r.tag_ids,
         "started_at": r.started_at.isoformat() + "Z", "finished_at": r.finished_at.isoformat() + "Z" if r.finished_at else None,
         "duration_s": dur, "assets_scanned": r.assets_scanned, "suggestions_created": r.suggestions_created,
         "error_text": r.error_text, "clip_dim": r.clip_dim, "model_fingerprint": r.model_fingerprint,
         "immich_version": r.immich_version,
     }
+
+
+def _names(r: Run, names: dict[int, str]) -> list[str] | None:
+    """Names of the tags a run covered; None = all enabled tags."""
+    return None if r.tag_ids is None else [names.get(i, f"#{i}") for i in r.tag_ids]
 
 
 def tag_counts(c: dict[str, int]) -> dict:
@@ -57,12 +62,13 @@ def status(ctx: Ctx = Depends(get_ctx)) -> dict:
                 banners.append({"kind": "warning", "id": f"missing:{t.id}",
                                 "message": f"Tracked tag “{t.name}” no longer exists in Immich."})
 
-        per_tag = [{"id": t.id, "name": t.name, "enabled": t.enabled, "status": t.status,
+        per_tag = [{"id": t.id, "name": t.name, "enabled": t.enabled, "status": t.status, "scheduled": t.scheduled,
                     **tag_counts(counts.get(t.id, {}))} for t in tags]
         return {
             "last_run": run_json(last) if last else None,
             "running_run_id": ctx.runner.current_run_id,
             "next_run": nr.isoformat() if (nr := ctx.scheduler.next_run()) else None,
+            "nightly_tags": sum(t.scheduled and t.enabled and t.status == "active" for t in tags),
             "pending_total": sum(t["pending"] for t in per_tag),
             "new_tags": new_tags,
             "tags": per_tag,
@@ -73,20 +79,21 @@ def status(ctx: Ctx = Depends(get_ctx)) -> dict:
 
 class StartRun(BaseModel):
     full: bool = False
-    tag_id: int | None = None  # None = all enabled tags
+    tag_ids: list[int] | None = Field(default=None, min_length=1)  # None = all enabled tags
 
 
 @router.post("/runs", status_code=202)
 def start_run(body: StartRun, ctx: Ctx = Depends(get_ctx)) -> dict:
-    if body.tag_id is not None:
+    if body.tag_ids is not None:
         with ctx.sessions() as s:
-            t = s.get(TrackedTag, body.tag_id)
-            if t is None or t.status == "untracked":
-                raise HTTPException(404, "no such tracked tag")
-            if not t.enabled or t.status != "active":
-                raise HTTPException(409, f"“{t.name}” is disabled or missing in Immich")
+            for tid in body.tag_ids:
+                t = s.get(TrackedTag, tid)
+                if t is None or t.status == "untracked":
+                    raise HTTPException(404, f"no such tracked tag: {tid}")
+                if not t.enabled or t.status != "active":
+                    raise HTTPException(409, f"“{t.name}” is disabled or missing in Immich")
     try:
-        rid = ctx.runner.start_background("manual", body.full, body.tag_id)
+        rid = ctx.runner.start_background("manual", body.full, body.tag_ids)
     except RunInProgress:
         raise HTTPException(409, "a run is already in progress")
     return {"id": rid}
@@ -103,7 +110,7 @@ def list_runs(limit: int = 50, before: int | None = None, ctx: Ctx = Depends(get
         more = len(rows) > limit
         rows = rows[:limit]
         names = dict(s.execute(select(TrackedTag.id, TrackedTag.name)).all())
-        return {"items": [{**run_json(r), "tag_name": names.get(r.tracked_tag_id)} for r in rows],
+        return {"items": [{**run_json(r), "tag_names": _names(r, names)} for r in rows],
                 "next": rows[-1].id if more else None}
 
 
@@ -115,7 +122,7 @@ def get_run(run_id: int, ctx: Ctx = Depends(get_ctx)) -> dict:
             raise HTTPException(404, "no such run")
         names = dict(s.execute(select(TrackedTag.id, TrackedTag.name)).all())
         stats = s.scalars(select(RunTagStat).where(RunTagStat.run_id == run_id).order_by(RunTagStat.id))
-        return {**run_json(r), "tag_name": names.get(r.tracked_tag_id), "tags": [
+        return {**run_json(r), "tag_names": _names(r, names), "tags": [
             {"tracked_tag_id": st.tracked_tag_id, "name": names.get(st.tracked_tag_id), "method": st.method,
              "positives": st.positives, "negatives": st.negatives, "scored": st.scored, "suggested": st.suggested,
              "threshold_used": st.threshold_used, "cv_recall": st.cv_recall, "duration_ms": st.duration_ms,

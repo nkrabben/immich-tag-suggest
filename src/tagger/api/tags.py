@@ -25,6 +25,7 @@ def tag_json(t: TrackedTag, counts: dict, stat: RunTagStat | None) -> dict:
         "id": t.id, "immich_tag_id": t.immich_tag_id, "name": t.name, "enabled": t.enabled,
         "status": t.status, "method": t.method, "threshold": t.threshold,
         "max_suggestions_per_run": t.max_suggestions_per_run, "include_descendants": t.include_descendants,
+        "scheduled": t.scheduled,
         "positive_count": t.positive_count, "negative_count": t.negative_count,
         "last_trained_at": t.last_trained_at.isoformat() + "Z" if t.last_trained_at else None,
         "last_run": {"method": stat.method, "threshold_used": stat.threshold_used, "cv_recall": stat.cv_recall,
@@ -81,6 +82,7 @@ class Patch(BaseModel):
     threshold: float | None = Field(default=None, ge=-1, le=1)  # explicit null = auto
     max_suggestions_per_run: int | None = Field(default=None, ge=1, le=5000)
     include_descendants: bool | None = None
+    scheduled: bool | None = None
 
 
 @router.patch("/tags/{tag_id}")
@@ -94,7 +96,7 @@ def patch_tag(tag_id: int, body: Patch, ctx: Ctx = Depends(get_ctx)) -> dict:
             t.method = body.method
         if "threshold" in sent:
             t.threshold = body.threshold
-        for f in ("enabled", "max_suggestions_per_run", "include_descendants"):
+        for f in ("enabled", "max_suggestions_per_run", "include_descendants", "scheduled"):
             if f in sent:
                 if getattr(body, f) is None:
                     raise HTTPException(422, f"{f} can't be null")

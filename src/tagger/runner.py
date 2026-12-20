@@ -76,12 +76,12 @@ class Runner:
 
     # ---- entry points ---------------------------------------------------------
 
-    def start_background(self, trigger: str, full: bool, tag_id: int | None = None) -> int:
+    def start_background(self, trigger: str, full: bool, tag_ids: list[int] | None = None) -> int:
         """Start a run in a thread; returns run id. Raises RunInProgress."""
         if not self.lock.acquire(blocking=False):
             raise RunInProgress()
         try:
-            run_id = self._create_run(trigger, full, tag_id)
+            run_id = self._create_run(trigger, full, tag_ids)
         except Exception:
             self.lock.release()
             raise
@@ -89,12 +89,12 @@ class Runner:
         t.start()
         return run_id
 
-    def run_now(self, trigger: str = "manual", full: bool = False, tag_id: int | None = None) -> int:
+    def run_now(self, trigger: str = "manual", full: bool = False, tag_ids: list[int] | None = None) -> int:
         """Run synchronously (tests, CLI). Raises RunInProgress."""
         if not self.lock.acquire(blocking=False):
             raise RunInProgress()
         try:
-            run_id = self._create_run(trigger, full, tag_id)
+            run_id = self._create_run(trigger, full, tag_ids)
         except Exception:
             self.lock.release()
             raise
@@ -103,9 +103,10 @@ class Runner:
 
     # ---- the run --------------------------------------------------------------
 
-    def _create_run(self, trigger: str, full: bool, tag_id: int | None = None) -> int:
+    def _create_run(self, trigger: str, full: bool, tag_ids: list[int] | None = None) -> int:
         with self.sessions.begin() as s:
-            r = Run(trigger=trigger, full=full, tracked_tag_id=tag_id, started_at=utcnow(), status="running")
+            r = Run(trigger=trigger, full=full, tag_ids=sorted(set(tag_ids)) if tag_ids is not None else None,
+                    started_at=utcnow(), status="running")
             s.add(r)
             s.flush()
             return r.id
@@ -345,13 +346,14 @@ class Runner:
 
     def _score_all(self, s: Session, db: ImmichDB, ctx: _Ctx) -> list[str]:
         run = ctx.run
-        only = ctx.run.tracked_tag_id  # one-tag run: shared steps above, scoring for this tag only
+        # Chosen tags: the shared steps above always run; scoring is for these only.
+        only = ctx.run.tag_ids
         if ctx.full:
             q = update(TrackedTag).values(last_scored_seen_at=None)
-            s.execute(q.where(TrackedTag.id == only) if only else q)
+            s.execute(q.where(TrackedTag.id.in_(only)) if only is not None else q)
             s.commit()
         q = select(TrackedTag).where(TrackedTag.enabled, TrackedTag.status == "active")
-        tags = list(s.scalars(q.where(TrackedTag.id == only) if only else q))
+        tags = list(s.scalars(q.where(TrackedTag.id.in_(only)) if only is not None else q))
         if not tags:
             return []
 

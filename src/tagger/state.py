@@ -46,6 +46,8 @@ class TrackedTag(Base):
     max_suggestions_per_run: Mapped[int] = mapped_column(Integer, default=200)
     # Off by default: a parent tag learns only from its own photos (user's choice, 2026-12-20).
     include_descendants: Mapped[bool] = mapped_column(Boolean, default=False)
+    # Included in scheduled (nightly) runs. Off: runs only when the user starts one.
+    scheduled: Mapped[bool] = mapped_column(Boolean, default=False)
     last_scored_seen_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     last_trained_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
@@ -131,8 +133,8 @@ class Run(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     trigger: Mapped[str] = mapped_column(String)  # schedule|manual
     full: Mapped[bool] = mapped_column(Boolean, default=False)
-    # Set for a one-tag run; None = all enabled tags.
-    tracked_tag_id: Mapped[int | None] = mapped_column(ForeignKey("tracked_tag.id"), nullable=True)
+    # Tags this run scores; None = all enabled tags.
+    tag_ids: Mapped[list | None] = mapped_column(JSON, nullable=True)
     started_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     status: Mapped[str] = mapped_column(String, default="running")

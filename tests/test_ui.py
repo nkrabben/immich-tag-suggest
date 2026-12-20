@@ -141,11 +141,25 @@ def test_review_smoke(server, page):
 def test_other_pages_render(server, page):
     base = server["base"]
     page.goto(base + "/")
-    page.get_by_role("button", name="Run now").wait_for()
+    page.get_by_role("button", name="Run all").wait_for()
     assert page.get_by_text("Pending suggestions").is_visible()
+    assert page.get_by_text("Runs only when you start one").is_visible()  # no nightly tags yet
+    run_sel = page.get_by_role("button", name="Run selected")
+    assert run_sel.is_disabled()
+    page.get_by_label("Select Dog").check()
+    run_sel.click()
+    page.get_by_text("Run started for 1 tag").wait_for()
+    runs = server["http"].get("/api/runs").json()["items"]
+    assert runs[0]["tag_names"] == ["Dog"] and runs[0]["trigger"] == "manual"
     page.goto(base + "/tags")
     page.get_by_text("New tags found in Immich").wait_for()
     assert page.get_by_role("heading", name="Dog").is_visible()
+    page.get_by_label("Nightly (include in scheduled runs)").check()
+    for _ in range(50):
+        if server["http"].get("/api/status").json()["nightly_tags"] == 1:
+            break
+        page.wait_for_timeout(100)
+    assert server["http"].get("/api/status").json()["next_run"]
     page.goto(base + "/runs")
     page.locator("table a").first.click()
     page.get_by_text("Per tag").wait_for()
@@ -163,5 +177,6 @@ def test_other_pages_render(server, page):
         page.screenshot(path=str(SHOTS / "settings.png"))
     if SHOTS:
         page.goto(base + "/")
-        page.get_by_role("button", name="Run now").wait_for()
+        page.get_by_role("button", name="Run all").wait_for()
+        page.get_by_label("Select Dog").check()
         page.screenshot(path=str(SHOTS / "dashboard.png"))

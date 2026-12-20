@@ -11,7 +11,9 @@ from sqlalchemy.orm import Session, sessionmaker
 from tzlocal import get_localzone
 
 from .runner import Runner, RunInProgress
-from .state import get_setting
+from sqlalchemy import select
+
+from .state import TrackedTag, get_setting
 
 log = logging.getLogger(__name__)
 JOB_ID = "scheduled-run"
@@ -95,14 +97,26 @@ class Scheduler:
         self.sched.add_job(self.fire, trigger(expr), id=JOB_ID, replace_existing=True,
                            coalesce=True, max_instances=1, misfire_grace_time=3600)
 
+    def scheduled_tag_ids(self) -> list[int]:
+        with self.sessions() as s:
+            return list(s.scalars(select(TrackedTag.id).where(
+                TrackedTag.scheduled, TrackedTag.enabled, TrackedTag.status == "active")))
+
     def fire(self) -> int | None:
+        # Only tags the user marked Nightly; with none, nothing runs on its own.
+        ids = self.scheduled_tag_ids()
+        if not ids:
+            log.info("scheduled run skipped: no tags are set to run nightly")
+            return None
         try:
-            return self.runner.run_now(trigger="schedule")
+            return self.runner.run_now(trigger="schedule", tag_ids=ids)
         except RunInProgress:
             log.info("scheduled run skipped: a run is already in progress")
             return None
 
     def next_run(self) -> datetime | None:
+        if not self.scheduled_tag_ids():
+            return None
         job = self.sched.get_job(JOB_ID)
         return getattr(job, "next_run_time", None) if job else None
 
