@@ -68,3 +68,14 @@ def pg():
     server.start()
     yield server
     server.stop()
+
+
+@pytest.fixture(scope="session")
+def world(pg):
+    from tests.world import build_world
+
+    w = build_world()
+    pg.create_db("world")
+    with pg.connect("world") as c:
+        w.lib.load(c)
+    return w

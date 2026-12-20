@@ -27,6 +27,7 @@ class Config:
     db_password: str
     app_password: str
     auth_proxy_header: str  # if set, trust this header instead of a password
+    auth_disabled: bool  # explicit opt-out; otherwise no auth configured = API refuses
     data_dir: Path
     dry_run_forced: bool  # DRY_RUN env var: when true, the UI cannot turn it off
 
@@ -66,6 +67,7 @@ def load(env: dict[str, str] | None = None) -> Config:
         db_password=e.get("DB_PASSWORD", ""),
         app_password=e.get("APP_PASSWORD", ""),
         auth_proxy_header=e.get("AUTH_PROXY_HEADER", ""),
+        auth_disabled=_bool(e.get("AUTH_DISABLED"), False),
         data_dir=Path(e.get("DATA_DIR", "/data")),
         # Default ON: writes to Immich only happen once the user opts in.
         dry_run_forced=_bool(e.get("DRY_RUN"), True),

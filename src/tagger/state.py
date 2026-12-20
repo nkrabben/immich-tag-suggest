@@ -50,7 +50,7 @@ class TrackedTag(Base):
     last_trained_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     positive_count: Mapped[int] = mapped_column(Integer, default=0)
     negative_count: Mapped[int] = mapped_column(Integer, default=0)
-    status: Mapped[str] = mapped_column(String, default="active")  # active|missing_in_immich
+    status: Mapped[str] = mapped_column(String, default="active")  # active|missing_in_immich|untracked (row kept for its decisions)
 
 
 class EmbeddedAsset(Base):

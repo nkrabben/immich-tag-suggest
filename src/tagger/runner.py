@@ -222,13 +222,14 @@ class Runner:
 
     def _handle_model_change(self, s: Session, run: Run) -> None:
         pending = list(s.scalars(select(Suggestion).where(Suggestion.status == "pending")))
-        self._expire(s, pending)
+        self.expire(s, pending)
         s.execute(delete(EmbeddedAsset))
         s.execute(update(TrackedTag).values(last_scored_seen_at=None))
         set_setting(s, "banner_model_changed_at", utcnow().isoformat())
         s.commit()
 
-    def _expire(self, s: Session, suggestions: list[Suggestion]) -> None:
+    def expire(self, s: Session, suggestions: list[Suggestion]) -> None:
+        """Mark suggestions expired and remove their /suggested mirrors."""
         by_tag: dict[int, list[str]] = {}
         for sg in suggestions:
             sg.status = "expired"
@@ -261,12 +262,12 @@ class Runner:
             s.execute(delete(EmbeddedAsset).where(EmbeddedAsset.asset_id.in_(gone[i : i + 500])))
         # Pending suggestions whose photo was trashed/hidden/etc. expire.
         pend = s.scalars(select(Suggestion).where(Suggestion.status == "pending")).all()
-        self._expire(s, [p for p in pend if p.asset_id not in ctx.eligible])
+        self.expire(s, [p for p in pend if p.asset_id not in ctx.eligible])
         log.info("embedded_asset: +%d new, -%d gone", len(new), len(gone))
 
     def _discover_tags(self, s: Session, db: ImmichDB, owner_id: str) -> None:
         tags = db.owner_tags(owner_id)  # never includes */suggested
-        tracked = {t.immich_tag_id for t in s.scalars(select(TrackedTag))}
+        tracked = {t.immich_tag_id for t in s.scalars(select(TrackedTag).where(TrackedTag.status != "untracked"))}
         disc = {d.immich_tag_id: d for d in s.scalars(select(DiscoveredTag))}
         suggested_ids = {t.suggested_tag_id for t in s.scalars(select(TrackedTag)) if t.suggested_tag_id}
         auto_min = get_setting(s, "auto_track_min_photos")
@@ -282,8 +283,7 @@ class Runner:
                 d = DiscoveredTag(immich_tag_id=t.id, name=t.value, photo_count=t.photo_count, status="new")
                 s.add(d)
             if d and d.status == "new" and auto_min and t.photo_count >= int(auto_min) and t.id not in tracked:
-                s.add(TrackedTag(immich_tag_id=t.id, name=t.value))
-                d.status = "tracked"
+                track_tag(s, t.id, t.value)
                 tracked.add(t.id)
         for tid, d in disc.items():
             if tid not in live_ids and d.status != "tracked":
@@ -291,7 +291,7 @@ class Runner:
 
     def _check_tracked_tags(self, s: Session, db: ImmichDB, owner_id: str) -> None:
         live = {t.id: t for t in db.owner_tags(owner_id)}
-        for tag in s.scalars(select(TrackedTag)):
+        for tag in s.scalars(select(TrackedTag).where(TrackedTag.status != "untracked")):
             t = live.get(tag.immich_tag_id)
             if t is None:
                 if tag.status != "missing_in_immich":
@@ -464,6 +464,32 @@ class Runner:
         if not parts:
             return np.zeros((0, mat.shape[1] if mat.ndim == 2 else 0), dtype=np.float32)
         return np.vstack(parts)
+
+
+def track_tag(s: Session, immich_tag_id: str, name: str) -> TrackedTag:
+    """Start tracking a tag owner's tag. A tag tracked before keeps its row
+    (and so its decisions); it gets a full pass on the next run."""
+    tag = s.scalar(select(TrackedTag).where(TrackedTag.immich_tag_id == immich_tag_id))
+    if tag is None:
+        tag = TrackedTag(immich_tag_id=immich_tag_id, name=name)
+        s.add(tag)
+    else:
+        tag.name, tag.status, tag.enabled, tag.last_scored_seen_at = name, "active", True, None
+    d = s.get(DiscoveredTag, immich_tag_id)
+    if d:
+        d.status = "tracked"
+    s.flush()
+    return tag
+
+
+def untrack_tag(runner: Runner, s: Session, tag: TrackedTag) -> None:
+    """Stop tracking: pending suggestions expire, decisions are kept."""
+    pend = list(s.scalars(select(Suggestion).where(Suggestion.tracked_tag_id == tag.id, Suggestion.status == "pending")))
+    runner.expire(s, pend)
+    tag.status, tag.enabled = "untracked", False
+    d = s.get(DiscoveredTag, tag.immich_tag_id)
+    if d:
+        d.status = "new"
 
 
 def counts_by_status(s: Session) -> dict[int, dict[str, int]]:
