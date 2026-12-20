@@ -151,6 +151,16 @@ def test_other_pages_render(server, page):
     page.get_by_text("Per tag").wait_for()
     page.goto(base + "/settings")
     page.get_by_text("Queued changes").wait_for()
+    page.get_by_text("Every day at 3 AM").wait_for()
+    cron = page.get_by_label("Cron expression")
+    cron.fill("30 4 * * 1-5")
+    page.get_by_text("Weekdays at 4:30 AM").wait_for()
+    page.get_by_role("button", name="Save").click()
+    page.get_by_text("Saved").wait_for()
+    assert server["http"].get("/api/settings").json()["schedule_cron"] == "30 4 * * 1-5"
+    assert page.get_by_label("Dry run: record decisions").is_disabled()  # forced by DRY_RUN
+    if SHOTS:
+        page.screenshot(path=str(SHOTS / "settings.png"))
     if SHOTS:
         page.goto(base + "/")
         page.get_by_role("button", name="Run now").wait_for()
