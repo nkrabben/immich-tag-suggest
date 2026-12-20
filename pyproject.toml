@@ -1,0 +1,32 @@
+[project]
+name = "tagger"
+version = "0.1.0"
+description = "Suggests Immich photos for existing tags using Immich's CLIP embeddings"
+requires-python = ">=3.12"
+dependencies = [
+    "apscheduler>=3.11.3",
+    "fastapi>=0.168.3",
+    "httpx>=0.29.0",
+    "itsdangerous>=2.2.0",
+    "numpy>=2.5.5",
+    "pgvector>=0.5.1",
+    "psycopg[binary]>=3.3.10",
+    "python-multipart>=0.0.37",
+    "scikit-learn>=1.10.0",
+    "sqlalchemy>=2.1.10",
+    "uvicorn[standard]>=0.58.0",
+]
+
+[project.scripts]
+tagger = "tagger:main"
+
+[build-system]
+requires = ["uv_build>=0.13.7,<0.14.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "pytest-playwright>=0.10.0",
+    "respx>=0.23.1",
+]
