@@ -1,0 +1,221 @@
+"""App state in SQLite (spec §4). Immich's own database is never written."""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    DateTime,
+    Float,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    create_engine,
+    event,
+    select,
+)
+from sqlalchemy.engine import Engine
+from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
+
+
+def utcnow() -> datetime:
+    return datetime.now(UTC).replace(tzinfo=None)  # stored naive, always UTC
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class TrackedTag(Base):
+    __tablename__ = "tracked_tag"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    immich_tag_id: Mapped[str] = mapped_column(String, unique=True)
+    suggested_tag_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    name: Mapped[str] = mapped_column(String)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    method: Mapped[str] = mapped_column(String, default="auto")  # auto|centroid|logreg
+    threshold: Mapped[float | None] = mapped_column(Float, nullable=True)  # None = auto
+    max_suggestions_per_run: Mapped[int] = mapped_column(Integer, default=200)
+    include_descendants: Mapped[bool] = mapped_column(Boolean, default=True)
+    last_scored_seen_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    last_trained_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    positive_count: Mapped[int] = mapped_column(Integer, default=0)
+    negative_count: Mapped[int] = mapped_column(Integer, default=0)
+    status: Mapped[str] = mapped_column(String, default="active")  # active|missing_in_immich
+
+
+class EmbeddedAsset(Base):
+    __tablename__ = "embedded_asset"
+    asset_id: Mapped[str] = mapped_column(String, primary_key=True)
+    owner_id: Mapped[str] = mapped_column(String)
+    first_seen_at: Mapped[datetime] = mapped_column(DateTime, index=True)
+
+
+class DiscoveredTag(Base):
+    __tablename__ = "discovered_tag"
+    immich_tag_id: Mapped[str] = mapped_column(String, primary_key=True)
+    name: Mapped[str] = mapped_column(String)
+    photo_count: Mapped[int] = mapped_column(Integer, default=0)
+    first_seen_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    status: Mapped[str] = mapped_column(String, default="new")  # new|tracked|ignored
+
+
+class Suggestion(Base):
+    __tablename__ = "suggestion"
+    __table_args__ = (
+        UniqueConstraint("tracked_tag_id", "asset_id"),
+        Index("ix_suggestion_tag_status_score", "tracked_tag_id", "status", "score"),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tracked_tag_id: Mapped[int] = mapped_column(ForeignKey("tracked_tag.id"))
+    asset_id: Mapped[str] = mapped_column(String)
+    owner_id: Mapped[str] = mapped_column(String)
+    writable: Mapped[bool] = mapped_column(Boolean)  # owner_id == tag owner
+    score: Mapped[float] = mapped_column(Float)
+    run_id: Mapped[int | None] = mapped_column(ForeignKey("run.id"), nullable=True)
+    status: Mapped[str] = mapped_column(String, default="pending")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # True once a {Tag}/suggested write was requested for this asset, so we
+    # know to remove it on accept/reject/expiry.
+    mirrored: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+class Decision(Base):
+    __tablename__ = "decision"
+    __table_args__ = (UniqueConstraint("tracked_tag_id", "asset_id"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tracked_tag_id: Mapped[int] = mapped_column(ForeignKey("tracked_tag.id"))
+    asset_id: Mapped[str] = mapped_column(String)
+    label: Mapped[str] = mapped_column(String)  # positive|negative
+    source: Mapped[str] = mapped_column(String)  # review|immich_tag
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class PendingWrite(Base):
+    __tablename__ = "pending_write"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    kind: Mapped[str] = mapped_column(String)  # tag_add|tag_remove
+    immich_tag_id: Mapped[str] = mapped_column(String)
+    asset_id: Mapped[str] = mapped_column(String)  # always a tag owner's asset
+    decision_ref: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    status: Mapped[str] = mapped_column(String, default="queued")
+    applied_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    error_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class ActionLog(Base):
+    __tablename__ = "action_log"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    suggestion_ids: Mapped[list] = mapped_column(JSON)
+    decision: Mapped[str] = mapped_column(String)
+    # [{kind, immich_tag_id, asset_id, pending_write_id|None, applied: bool}]
+    writes_performed: Mapped[list] = mapped_column(JSON, default=list)
+    undone: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+class Run(Base):
+    __tablename__ = "run"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    trigger: Mapped[str] = mapped_column(String)  # schedule|manual
+    full: Mapped[bool] = mapped_column(Boolean, default=False)
+    started_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    status: Mapped[str] = mapped_column(String, default="running")
+    assets_scanned: Mapped[int] = mapped_column(Integer, default=0)
+    suggestions_created: Mapped[int] = mapped_column(Integer, default=0)
+    error_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    clip_dim: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    model_fingerprint: Mapped[str | None] = mapped_column(String, nullable=True)
+    immich_version: Mapped[str | None] = mapped_column(String, nullable=True)
+
+
+class RunTagStat(Base):
+    __tablename__ = "run_tag_stat"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    run_id: Mapped[int] = mapped_column(ForeignKey("run.id"), index=True)
+    tracked_tag_id: Mapped[int] = mapped_column(ForeignKey("tracked_tag.id"))
+    method: Mapped[str | None] = mapped_column(String, nullable=True)
+    positives: Mapped[int] = mapped_column(Integer, default=0)
+    negatives: Mapped[int] = mapped_column(Integer, default=0)
+    scored: Mapped[int] = mapped_column(Integer, default=0)
+    suggested: Mapped[int] = mapped_column(Integer, default=0)
+    threshold_used: Mapped[float | None] = mapped_column(Float, nullable=True)
+    cv_recall: Mapped[float | None] = mapped_column(Float, nullable=True)
+    duration_ms: Mapped[int] = mapped_column(Integer, default=0)
+    error_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class Setting(Base):
+    __tablename__ = "setting"
+    key: Mapped[str] = mapped_column(String, primary_key=True)
+    value: Mapped[str] = mapped_column(Text)  # JSON-encoded
+
+
+DEFAULT_SETTINGS: dict[str, Any] = {
+    "schedule_cron": "0 3 * * *",
+    # Immich writes tags to XMP sidecars, so /suggested would leak into
+    # sidecars and exports. Off unless the user turns it on (spec §3).
+    "show_suggested_in_immich": False,
+    "auto_track_min_photos": None,  # None = off
+    "dry_run": True,
+    "model_fingerprint": None,
+    "fingerprint_asset_ids": [],
+    "banner_model_changed_at": None,
+}
+
+
+def make_engine(path: Path | str) -> Engine:
+    url = "sqlite://" if str(path) == ":memory:" else f"sqlite:///{path}"
+    kw: dict[str, Any] = {"connect_args": {"check_same_thread": False}}
+    if str(path) == ":memory:":
+        from sqlalchemy.pool import StaticPool
+
+        kw["poolclass"] = StaticPool
+    engine = create_engine(url, **kw)
+
+    @event.listens_for(engine, "connect")
+    def _pragmas(dbapi_conn, _):
+        cur = dbapi_conn.cursor()
+        cur.execute("PRAGMA journal_mode=WAL")  # UI reads while a run writes
+        cur.execute("PRAGMA foreign_keys=ON")
+        cur.execute("PRAGMA busy_timeout=5000")
+        cur.close()
+
+    Base.metadata.create_all(engine)
+    return engine
+
+
+def session_factory(engine: Engine) -> sessionmaker[Session]:
+    return sessionmaker(engine, expire_on_commit=False)
+
+
+def get_setting(s: Session, key: str) -> Any:
+    row = s.get(Setting, key)
+    return json.loads(row.value) if row else DEFAULT_SETTINGS.get(key)
+
+
+def set_setting(s: Session, key: str, value: Any) -> None:
+    row = s.get(Setting, key)
+    if row:
+        row.value = json.dumps(value)
+    else:
+        s.add(Setting(key=key, value=json.dumps(value)))
+
+
+def all_settings(s: Session) -> dict[str, Any]:
+    out = dict(DEFAULT_SETTINGS)
+    for row in s.scalars(select(Setting)):
+        out[row.key] = json.loads(row.value)
+    return out
