@@ -464,3 +464,58 @@ def test_run_api_with_chosen_tags(client, live):
         c.ctx.runner.lock.acquire()
         c.ctx.runner.lock.release()
         assert c.get(f"/api/runs/{all_id}").json()["tag_names"] is None  # all enabled tags
+
+
+# ---- re-checking old photos ------------------------------------------------------------
+
+def _dog(live):
+    with live.app.sessions() as s:
+        return s.scalar(select(TrackedTag).where(TrackedTag.name == "Dog"))
+
+
+def test_growth_rechecks_old_photos(tracked):
+    st = tracked.stat("Dog")
+    assert st.full_pass and _dog(tracked).positives_at_full == st.positives
+    tracked.run()
+    assert not tracked.stat("Dog").full_pass  # nothing new: incremental
+    # Tag a few more in Immich: under 25% growth, still incremental.
+    own = [s.asset_id for s in tracked.app.suggestions("Dog") if s.writable]
+    base = st.positives
+    few = own[: max(1, base // 10)]
+    tracked.su.execute('INSERT INTO tag_asset ("assetsId", "tagsId") SELECT unnest(%s::uuid[]), %s',
+                       (few, tracked.w.tags["Dog"]))
+    tracked.run()
+    assert not tracked.stat("Dog").full_pass
+    # Past 25%: the next run re-checks every photo, then goes back to incremental.
+    more = own[len(few): len(few) + base // 4 + 1]
+    assert len(few) + len(more) >= base * 0.25
+    tracked.su.execute('INSERT INTO tag_asset ("assetsId", "tagsId") SELECT unnest(%s::uuid[]), %s',
+                       (more, tracked.w.tags["Dog"]))
+    tracked.run()
+    st = tracked.stat("Dog")
+    assert st.full_pass and st.scored > 500
+    assert _dog(tracked).positives_at_full == st.positives
+    tracked.run()
+    assert not tracked.stat("Dog").full_pass
+
+
+def test_cap_keeps_the_rest_for_next_run(live):
+    live.app.track(("Dog", live.w.tags["Dog"]), max_suggestions_per_run=5)
+    live.run()
+    st = live.stat("Dog")
+    assert st.suggested == 5 and st.capped
+    assert _dog(live).last_scored_seen_at is None  # not moved past the dropped matches
+    live.run()
+    st = live.stat("Dog")
+    assert st.suggested == 5 and st.capped
+    assert len(live.app.suggestions("Dog")) == 10  # five new ones, not the same five
+    with live.app.sessions() as s:
+        _dog_row = s.scalar(select(TrackedTag).where(TrackedTag.name == "Dog"))
+        _dog_row.max_suggestions_per_run = 10_000
+        s.commit()
+    live.run()
+    st = live.stat("Dog")
+    assert not st.capped and st.suggested > 0
+    assert _dog(live).last_scored_seen_at is not None
+    live.run()
+    assert live.stat("Dog").scored == 0

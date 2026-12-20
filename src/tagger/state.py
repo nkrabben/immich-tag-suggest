@@ -49,6 +49,9 @@ class TrackedTag(Base):
     # Included in scheduled (nightly) runs. Off: runs only when the user starts one.
     scheduled: Mapped[bool] = mapped_column(Boolean, default=False)
     last_scored_seen_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # Positives at the last full pass. Once the tag has grown 25% past this, the
+    # next run re-checks old photos too (the model improved; earlier misses may pass now).
+    positives_at_full: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     last_trained_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     positive_count: Mapped[int] = mapped_column(Integer, default=0)
@@ -159,6 +162,8 @@ class RunTagStat(Base):
     threshold_used: Mapped[float | None] = mapped_column(Float, nullable=True)
     cv_recall: Mapped[float | None] = mapped_column(Float, nullable=True)
     duration_ms: Mapped[int] = mapped_column(Integer, default=0)
+    full_pass: Mapped[bool] = mapped_column(Boolean, default=False)  # re-checked old photos too
+    capped: Mapped[bool] = mapped_column(Boolean, default=False)  # hit max_suggestions_per_run
     error_text: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 

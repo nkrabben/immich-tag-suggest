@@ -126,5 +126,5 @@ def get_run(run_id: int, ctx: Ctx = Depends(get_ctx)) -> dict:
             {"tracked_tag_id": st.tracked_tag_id, "name": names.get(st.tracked_tag_id), "method": st.method,
              "positives": st.positives, "negatives": st.negatives, "scored": st.scored, "suggested": st.suggested,
              "threshold_used": st.threshold_used, "cv_recall": st.cv_recall, "duration_ms": st.duration_ms,
-             "error_text": st.error_text}
+             "full_pass": st.full_pass, "capped": st.capped, "error_text": st.error_text}
             for st in stats]}

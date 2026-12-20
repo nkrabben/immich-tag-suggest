@@ -3,7 +3,7 @@
   import { api, fmtDuration, fmtTime, type Run } from '$lib/api';
 
   type Stat = { tracked_tag_id: number; name: string | null; method: string | null; positives: number; negatives: number;
-    scored: number; suggested: number; threshold_used: number | null; cv_recall: number | null; duration_ms: number; error_text: string | null };
+    scored: number; suggested: number; threshold_used: number | null; cv_recall: number | null; duration_ms: number; full_pass: boolean; capped: boolean; error_text: string | null };
   let run = $state<(Run & { tag_names: string[] | null; tags: Stat[] }) | null>(null);
   let err = $state('');
 
@@ -35,7 +35,8 @@
         {#each run.tags as t}
           <tr>
             <td>{t.name ?? `#${t.tracked_tag_id}`}{#if t.error_text}<div class="warn">{t.error_text}</div>{/if}</td>
-            <td>{t.method ?? '—'}</td><td>{t.positives}</td><td>{t.negatives}</td><td>{t.scored}</td><td>{t.suggested}</td>
+            <td>{t.method ?? '—'}</td><td>{t.positives}</td><td>{t.negatives}</td><td>{t.scored}{#if t.full_pass}<div class="muted">all photos</div>{/if}</td>
+            <td>{t.suggested}{#if t.capped}<div class="muted">cap reached; rest next run</div>{/if}</td>
             <td>{t.threshold_used?.toFixed(3) ?? '—'}</td><td>{pct(t.cv_recall)}</td><td>{(t.duration_ms / 1000).toFixed(1)} s</td>
           </tr>
         {/each}

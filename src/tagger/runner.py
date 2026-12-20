@@ -37,6 +37,7 @@ from .writes import Writer, remember_owner
 
 log = logging.getLogger(__name__)
 
+REFRESH_GROWTH = 1.25  # full pass once positives grow 25% past the last full pass
 SOFT_NEG_RATIO = 5
 SOFT_NEG_MAX = 5000
 FINGERPRINT_N = 5
@@ -371,6 +372,12 @@ class Runner:
             # Expired suggestions (trashed then restored, model change) may come back.
             suggested = set(s.scalars(select(Suggestion.asset_id).where(
                 Suggestion.tracked_tag_id == tag.id, Suggestion.status != "expired")))
+            n_pos = len(set(positives) | {a for a, l in decided.items() if l == "positive"})
+            base = tag.positives_at_full
+            if tag.last_scored_seen_at is not None and (base is None or n_pos >= base * REFRESH_GROWTH):
+                # Tag has grown enough since its last full pass: re-check old photos.
+                # (base None = tag predates this rule; treat as due once.)
+                tag.last_scored_seen_at = None
             wm = tag.last_scored_seen_at
             cands = [
                 a for a, t in seen.items()
@@ -444,6 +451,7 @@ class Runner:
         idx = np.fromiter((row[a] for a in cand), dtype=np.int64, count=len(cand))
         scores = res.model.score(mat[idx])
         keep = np.flatnonzero(scores >= res.threshold)
+        capped = len(keep) > tag.max_suggestions_per_run
         keep = keep[np.argsort(-scores[keep], kind="stable")][: tag.max_suggestions_per_run]
 
         expired = {sg.asset_id: sg for sg in s.scalars(select(Suggestion).where(
@@ -459,7 +467,16 @@ class Runner:
             new.append(sg)
         s.add_all(new)
         stat.suggested = len(new)
-        tag.last_scored_seen_at = max(seen[a] for a in cand)
+        full_pass = tag.last_scored_seen_at is None
+        if full_pass:
+            tag.positives_at_full = len(pos_ids)  # ids, same count as the check in _score_all
+        stat.full_pass = full_pass
+        if capped:
+            # Matches over the cap were dropped: keep the watermark so the next run
+            # sees them again (the ones suggested now are excluded then).
+            stat.capped = True
+        else:
+            tag.last_scored_seen_at = max(seen[a] for a in cand)
 
         if get_setting(s, "show_suggested_in_immich"):
             own = [sg for sg in new if sg.writable]

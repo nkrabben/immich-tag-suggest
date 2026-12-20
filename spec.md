@@ -571,3 +571,8 @@ fixture embeddings), Playwright smoke test for Review.
   user starts one, for the tags they tick (or all enabled tags). Each
   tracked tag has a Nightly flag (default off); the scheduled run covers
   only those tags, and does nothing if none are set.
+- Re-checking old photos (user's choice, 2026-12-20): runs are incremental,
+  but once a tag's positives grow 25% past its last full pass, the next run
+  for it re-scores all photos (the model improved; earlier misses may pass
+  now). A run that hits max_suggestions_per_run keeps the tag's watermark,
+  so the matches over the cap come up in later runs instead of being lost.
