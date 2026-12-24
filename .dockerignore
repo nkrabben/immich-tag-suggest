@@ -1,0 +1,17 @@
+.git
+.env
+.env.*
+!.env.example
+.venv
+.pytest_cache
+**/__pycache__
+data/
+out/
+*.db
+*.sqlite
+*.log
+tests/
+test-results/
+web/node_modules
+web/.svelte-kit
+web/build

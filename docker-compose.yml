@@ -1,0 +1,35 @@
+# Immich Tag Suggester. Runs on the Immich Docker host as its own compose
+# project, attached to Immich's existing network (it is not added to Immich's
+# compose file). Settings come from .env next to this file; see .env.example.
+
+name: immich-tag-suggester
+
+services:
+  tag-suggester:
+    build: .
+    image: immich-tag-suggester:latest
+    container_name: immich_tag_suggester
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATA_DIR: /data
+      IMMICH_MEDIA_PATH: /immich-media
+    ports:
+      - "${TAGGER_PORT:-8080}:8080"
+    volumes:
+      - tagger-data:/data
+      # Immich's UPLOAD_LOCATION, read-only: thumbnails are served from here.
+      # The app never writes to it.
+      - ${IMMICH_UPLOAD_LOCATION:?set IMMICH_UPLOAD_LOCATION in .env}:/immich-media:ro
+    networks:
+      - immich
+
+volumes:
+  tagger-data:
+
+networks:
+  # Immich's default network. The name is <immich project>_default, usually
+  # immich_default; check with: docker network ls
+  immich:
+    external: true
+    name: ${IMMICH_NETWORK:-immich_default}
