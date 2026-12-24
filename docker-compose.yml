@@ -18,9 +18,11 @@ services:
       - "${TAGGER_PORT:-8080}:8080"
     volumes:
       - tagger-data:/data
-      # Immich's UPLOAD_LOCATION, read-only: thumbnails are served from here.
-      # The app never writes to it.
-      - ${IMMICH_UPLOAD_LOCATION:?set IMMICH_UPLOAD_LOCATION in .env}:/immich-media:ro
+      # Only Immich's thumbs folder, read-only: thumbnails and previews are
+      # served from it. The library (originals) is never mounted. It sits at
+      # /immich-media/thumbs so DB paths like <IMMICH_MEDIA_PREFIX>/thumbs/...
+      # map onto it.
+      - ${IMMICH_THUMB_LOCATION:?set IMMICH_THUMB_LOCATION in .env}:/immich-media/thumbs:ro
     networks:
       - immich
 

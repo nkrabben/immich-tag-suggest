@@ -6,8 +6,8 @@ web UI, and accepted ones get the real tag in Immich.
 
 - **Where it runs:** on the Immich Docker host, as its own compose project
   attached to Immich's network. It is not part of Immich's compose file.
-- **Reads:** Immich's Postgres through a read-only role, plus Immich's media
-  folder (for thumbnails), mounted read-only.
+- **Reads:** Immich's Postgres through a read-only role, plus Immich's
+  thumbs folder, mounted read-only. The library (originals) is never mounted.
 - **Writes:** only through the Immich API, only tags, only for the tag
   owner's photos, and only once `DRY_RUN=false`.
 - **State:** SQLite in the `tagger-data` volume (`/data/tagger.db`).
@@ -57,11 +57,11 @@ You must set:
 
 | Variable | Meaning |
 |---|---|
-| `IMMICH_UPLOAD_LOCATION` | host path of Immich's `UPLOAD_LOCATION` (mounted read-only) |
+| `IMMICH_THUMB_LOCATION` | host path of Immich's thumbs folder: your `THUMB_LOCATION` if thumbs are mounted separately, else `<UPLOAD_LOCATION>/thumbs` (mounted read-only) |
 | `IMMICH_NETWORK` | Immich's Docker network, usually `immich_default` (`docker network ls`) |
 | `IMMICH_API_KEY` | the tag owner's API key |
 | `IMMICH_PUBLIC_URL` | the address you open Immich at, for "open in Immich" links |
-| `IMMICH_MEDIA_PREFIX` | the path prefix Immich stores in its DB: `/usr/src/app/upload` on older installs, `/data` on newer ones. Check one row with `SELECT path FROM asset_file LIMIT 1;` |
+| `IMMICH_MEDIA_PREFIX` | the path prefix Immich stores in its DB, before `/thumbs/...`: `/usr/src/app/upload` on older installs, `/data` on newer ones. Check one row with `SELECT path FROM asset_file LIMIT 1;` |
 | `DB_PASSWORD` | password of the `tag_suggester` role |
 | `APP_PASSWORD` or `AUTH_PROXY_HEADER` | UI login (see Auth) |
 
@@ -125,7 +125,10 @@ under Settings → Queued changes.
 This was built and tested against a synthetic Immich schema and a mocked
 API. On first deploy, check:
 - the startup schema check passes on your Immich version
-- thumbnails load (if they don't, `IMMICH_MEDIA_PREFIX` or the mount is wrong)
+- thumbnails load from disk. If `IMMICH_MEDIA_PREFIX` or `IMMICH_THUMB_LOCATION`
+  is wrong, your own photos still show (fetched from the Immich API instead),
+  but other users' photos have no thumbnail. A prefix mismatch is logged;
+  a wrong mount is not.
 - locked-folder, archived and trashed photos never appear in Review
 - the API endpoint names in `/api/spec.json` match (tags, assets, jobs)
 - tag rename works (used to keep `{Tag}/suggested` in step)
