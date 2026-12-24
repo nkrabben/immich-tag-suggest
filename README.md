@@ -49,7 +49,7 @@ server's `/api/spec.json`.
 ### 3. Configure
 
 ```bash
-git clone https://github.com/<you>/immich-tag-suggest.git && cd immich-tag-suggest
+git clone https://github.com/nkrabben/immich-tag-suggest.git && cd immich-tag-suggest
 cp example.env .env    # then edit .env
 ```
 
