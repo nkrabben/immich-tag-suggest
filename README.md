@@ -50,7 +50,7 @@ server's `/api/spec.json`.
 
 ```bash
 git clone https://github.com/<you>/immich-tag-suggest.git && cd immich-tag-suggest
-cp .env.example .env    # then edit .env
+cp example.env .env    # then edit .env
 ```
 
 You must set:
