@@ -6,10 +6,10 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 
 from .. import scheduler as sched
-from ..state import PendingWrite, TrackedTag, all_settings, set_setting
+from ..state import PendingWrite, TrackedTag, all_settings, get_setting, set_setting
 from ..writes import SafetyError
 from .context import Ctx, get_ctx
 
@@ -17,7 +17,7 @@ router = APIRouter(prefix="/api")
 
 # Settings the UI may see. Internal bookkeeping (fingerprints, owner id,
 # cached user list) stays server-side.
-PUBLIC_SETTINGS = ("schedule_cron", "show_suggested_in_immich", "auto_track_min_photos", "dry_run")
+PUBLIC_SETTINGS = ("schedule_cron", "show_suggested_in_immich", "auto_track_min_photos", "dry_run", "exclude_tags")
 
 
 @router.get("/pending-writes")
@@ -86,6 +86,8 @@ class SettingsIn(BaseModel):
     show_suggested_in_immich: bool | None = None
     auto_track_min_photos: int | None = Field(default=None, ge=1)  # explicit null = off
     dry_run: bool | None = None
+    # Immich tag ids (the tag owner's); photos with these tags are never suggested.
+    exclude_tag_ids: list[str] | None = Field(default=None, max_length=200)
     # Required when turning dry run off with changes queued (spec §3).
     queued_writes: Literal["apply", "discard"] | None = None
 
@@ -93,7 +95,7 @@ class SettingsIn(BaseModel):
 @router.put("/settings")
 def put_settings(body: SettingsIn, ctx: Ctx = Depends(get_ctx)) -> dict:
     sent = body.model_fields_set
-    for f in ("schedule_cron", "show_suggested_in_immich", "dry_run"):
+    for f in ("schedule_cron", "show_suggested_in_immich", "dry_run", "exclude_tag_ids"):
         if f in sent and getattr(body, f) is None:
             raise HTTPException(422, f"{f} can't be null")
     if "schedule_cron" in sent:
@@ -111,6 +113,8 @@ def put_settings(body: SettingsIn, ctx: Ctx = Depends(get_ctx)) -> dict:
                 set_setting(s, "show_suggested_in_immich", body.show_suggested_in_immich)
             if "auto_track_min_photos" in sent:
                 set_setting(s, "auto_track_min_photos", body.auto_track_min_photos)
+            if "exclude_tag_ids" in sent:
+                result["expired"] = _set_excluded(ctx, s, body.exclude_tag_ids or [])
             if "dry_run" in sent:
                 if body.dry_run is False and ctx.cfg.dry_run_forced:
                     raise HTTPException(409, "Dry run is forced on by the DRY_RUN environment variable")
@@ -130,6 +134,24 @@ def put_settings(body: SettingsIn, ctx: Ctx = Depends(get_ctx)) -> dict:
     if "schedule_cron" in sent:
         ctx.scheduler.reschedule(body.schedule_cron.strip())  # type: ignore[union-attr]
     return {**get_settings(ctx), **result}
+
+
+def _set_excluded(ctx: Ctx, s, ids: list[str]) -> int:
+    """Save the exclude list; expire pending suggestions it now covers. Returns how many."""
+    owner = ctx.tag_owner(s)
+    with ctx.provider.db() as db:
+        # Only the tag owner's own tags (never */suggested), which also checks the ids.
+        live = {t.id: t.value for t in db.owner_tags(owner)}
+        unknown = [i for i in ids if i not in live]
+        if unknown:
+            raise HTTPException(422, f"not one of your Immich tags: {unknown[0]}")
+        before = {t["id"] for t in get_setting(s, "exclude_tags") or []}
+        set_setting(s, "exclude_tags", [{"id": i, "name": live[i]} for i in dict.fromkeys(ids)])
+        s.flush()
+        if before - set(ids):
+            # Photos that were held back may match now: re-check old photos next run.
+            s.execute(update(TrackedTag).values(last_scored_seen_at=None))
+        return ctx.runner.expire_excluded(s, ctx.runner.excluded_assets(s, db, owner))
 
 
 @router.get("/settings/cron-preview")

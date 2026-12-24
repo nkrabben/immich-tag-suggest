@@ -11,7 +11,7 @@ import logging
 import threading
 import time
 import traceback
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 
 import numpy as np
@@ -54,6 +54,7 @@ class _Ctx:
     full: bool
     now: datetime
     eligible: dict[str, str]  # asset_id -> owner_id (eligible + embedded)
+    excluded: set[str] = field(default_factory=set)  # photos with an excluded tag
 
 
 def _hash_vec(v: np.ndarray) -> str:
@@ -165,6 +166,9 @@ class Runner:
                         self._update_embedded(s, ctx)
                         # 6. sync decisions
                         self._sync_decisions(s, db, ctx)
+                        # Excluded tags: drop pending suggestions, skip as candidates.
+                        ctx.excluded = self.excluded_assets(s, db, owner_id)
+                        self.expire_excluded(s, ctx.excluded)
                         s.commit()
                         # 7. score
                         problems += self._score_all(s, db, ctx)
@@ -247,6 +251,22 @@ class Runner:
             if tag:
                 self._remove_mirror(s, tag, assets)
 
+    @staticmethod
+    def excluded_assets(s: Session, db: ImmichDB, owner_id: str) -> set[str]:
+        """Photos carrying any excluded tag, or a child tag of one."""
+        out: set[str] = set()
+        for t in get_setting(s, "exclude_tags") or []:
+            out |= db.tag_asset_ids(owner_id, t["id"], include_descendants=True)
+        return out
+
+    def expire_excluded(self, s: Session, excluded: set[str]) -> int:
+        if not excluded:
+            return 0
+        pend = [p for p in s.scalars(select(Suggestion).where(Suggestion.status == "pending"))
+                if p.asset_id in excluded]
+        self.expire(s, pend)
+        return len(pend)
+
     def _remove_mirror(self, s: Session, tag: TrackedTag, assets: list[str]) -> None:
         # Owner check inside writer also filters assets whose owner changed or
         # that were deleted; skip those quietly rather than failing the run.
@@ -297,6 +317,10 @@ class Runner:
 
     def _check_tracked_tags(self, s: Session, db: ImmichDB, owner_id: str) -> None:
         live = {t.id: t for t in db.owner_tags(owner_id)}
+        # Keep excluded tags' names current; a tag deleted in Immich drops out.
+        ex = get_setting(s, "exclude_tags") or []
+        if ex:
+            set_setting(s, "exclude_tags", [{"id": t["id"], "name": live[t["id"]].value} for t in ex if t["id"] in live])
         for tag in s.scalars(select(TrackedTag).where(TrackedTag.status != "untracked")):
             t = live.get(tag.immich_tag_id)
             if t is None:
@@ -383,6 +407,7 @@ class Runner:
                 a for a, t in seen.items()
                 if (wm is None or t > wm) and a in ctx.eligible
                 and a not in positives and a not in decided and a not in suggested
+                and a not in ctx.excluded
             ]
             plans[tag.id] = {"positives": positives, "decided": decided, "cands": cands}
 

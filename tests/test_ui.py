@@ -111,12 +111,19 @@ def test_review_smoke(server, page):
     page.keyboard.press("r")
     assert settle(server, 5)["rejected"] == 5
     assert tiles.count() == min(pending - 5, 200)
+    # Menu counts follow: the sidebar badge and the tag picker.
+    badge = page.locator("nav .count")
+    picker = page.get_by_label("Tag").locator("option:checked")
+    page.wait_for_function(f"document.querySelector('nav .count')?.textContent.trim() === '{pending - 5}'")
+    assert picker.inner_text().endswith(f"({pending - 5})")
 
     # Undo brings them back, on screen and on the server.
     page.keyboard.press("Control+z")
     c = settle(server, 0)
     assert c["rejected"] == 0 and c["pending"] == pending
     page.wait_for_function(f"document.querySelectorAll('.tile').length === {min(pending, 200)}")
+    page.wait_for_function(f"document.querySelector('nav .count')?.textContent.trim() === '{pending}'")
+    assert badge.inner_text().strip() == str(pending) and picker.inner_text().endswith(f"({pending})")
 
     # Fast mode: 50 keyboard decisions in under a minute.
     page.keyboard.press("f")
@@ -173,6 +180,14 @@ def test_other_pages_render(server, page):
     page.get_by_text("Saved").wait_for()
     assert server["http"].get("/api/settings").json()["schedule_cron"] == "30 4 * * 1-5"
     assert page.get_by_label("Dry run: record decisions").is_disabled()  # forced by DRY_RUN
+    # Exclude a tag: search, pick, then remove it again.
+    page.get_by_label("Add excluded tag").fill("Anim")
+    page.locator(".found").get_by_role("button", name="Animals", exact=True).click()
+    page.get_by_role("button", name="Remove Animals").wait_for()
+    assert [t["name"] for t in server["http"].get("/api/settings").json()["exclude_tags"]] == ["Animals"]
+    page.get_by_role("button", name="Remove Animals").click()
+    page.get_by_role("button", name="Remove Animals").wait_for(state="detached")
+    assert server["http"].get("/api/settings").json()["exclude_tags"] == []
     if SHOTS:
         page.screenshot(path=str(SHOTS / "settings.png"))
     if SHOTS:

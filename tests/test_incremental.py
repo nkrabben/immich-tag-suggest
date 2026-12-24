@@ -519,3 +519,58 @@ def test_cap_keeps_the_rest_for_next_run(live):
     assert _dog(live).last_scored_seen_at is not None
     live.run()
     assert live.stat("Dog").scored == 0
+
+
+# ---- excluded tags -----------------------------------------------------------------------
+
+def _wait(c):
+    c.ctx.runner.lock.acquire()  # wait for the background run
+    c.ctx.runner.lock.release()
+
+
+def test_excluded_tag_photos_are_never_suggested(client, live):
+    with client(DRY_RUN="true") as c:
+        dog = c.post("/api/tags", json={"immich_tag_id": live.w.tags["Dog"]}).json()["id"]
+        c.post("/api/runs", json={}); _wait(c)
+        with c.ctx.sessions() as s:
+            hide = [sg.asset_id for sg in s.scalars(select(Suggestion).where(
+                Suggestion.tracked_tag_id == dog, Suggestion.status == "pending", Suggestion.writable)
+                .order_by(Suggestion.id).limit(3))]
+        assert len(hide) == 3
+
+        # "Private" on two photos, its child "Private/Kids" on a third.
+        priv, kids = str(uuid.uuid4()), str(uuid.uuid4())
+        live.su.execute('INSERT INTO tag (id, "userId", value) VALUES (%s, %s, %s)', (priv, live.w.a, "Private"))
+        live.su.execute('INSERT INTO tag (id, "userId", value, "parentId") VALUES (%s, %s, %s, %s)',
+                        (kids, live.w.a, "Private/Kids", priv))
+        live.su.execute("INSERT INTO tag_closure VALUES (%s, %s), (%s, %s), (%s, %s)",
+                        (priv, priv, kids, kids, priv, kids))
+        live.su.execute('INSERT INTO tag_asset ("assetsId", "tagsId") VALUES (%s, %s), (%s, %s), (%s, %s)',
+                        (hide[0], priv, hide[1], priv, hide[2], kids))
+
+        assert c.put("/api/settings", json={"exclude_tag_ids": [str(uuid.uuid4())]}).status_code == 422
+        assert c.put("/api/settings", json={"exclude_tag_ids": [live.w.tags["Dog/suggested"]]}).status_code == 422
+        assert c.put("/api/settings", json={"exclude_tag_ids": None}).status_code == 422
+        r = c.put("/api/settings", json={"exclude_tag_ids": [priv]}).json()
+        assert r["expired"] == 3  # pending ones go right away, not at the next run
+        assert r["exclude_tags"] == [{"id": priv, "name": "Private"}]
+
+        def status(a):
+            with c.ctx.sessions() as s:
+                return s.scalar(select(Suggestion.status).where(
+                    Suggestion.tracked_tag_id == dog, Suggestion.asset_id == a))
+
+        assert {status(a) for a in hide} == {"expired"}
+        c.post("/api/runs", json={"full": True}); _wait(c)
+        assert {status(a) for a in hide} == {"expired"}  # a full rescan doesn't bring them back
+
+        # Removing the exclusion re-checks old photos on the next (normal) run.
+        assert c.put("/api/settings", json={"exclude_tag_ids": []}).json()["exclude_tags"] == []
+        c.post("/api/runs", json={}); _wait(c)
+        assert {status(a) for a in hide} == {"pending"}
+
+        # A tag renamed in Immich keeps its place in the list, with the new name.
+        c.put("/api/settings", json={"exclude_tag_ids": [priv]})
+        live.su.execute("UPDATE tag SET value = 'Secret' WHERE id = %s", (priv,))
+        c.post("/api/runs", json={}); _wait(c)
+        assert c.get("/api/settings").json()["exclude_tags"] == [{"id": priv, "name": "Secret"}]

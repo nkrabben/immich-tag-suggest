@@ -179,6 +179,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # sidecars and exports. Off unless the user turns it on (spec §3).
     "show_suggested_in_immich": False,
     "auto_track_min_photos": None,  # None = off
+    # Photos with any of these tags (or their child tags) are never suggested.
+    # [{"id": immich_tag_id, "name": ...}]; names refreshed each run.
+    "exclude_tags": [],
     "dry_run": True,
     "model_fingerprint": None,
     "fingerprint_asset_ids": [],

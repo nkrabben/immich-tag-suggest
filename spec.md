@@ -576,3 +576,8 @@ fixture embeddings), Playwright smoke test for Review.
   for it re-scores all photos (the model improved; earlier misses may pass
   now). A run that hits max_suggestions_per_run keeps the tag's watermark,
   so the matches over the cap come up in later runs instead of being lost.
+- Excluded tags (user's choice, 2026-12-24): one global list in Settings.
+  Photos carrying any listed tag, or a child of one, are never suggested for
+  any tracked tag. Saving the list expires pending suggestions it covers;
+  removing a tag from it re-checks old photos on the next run. Only the tag
+  owner's own tags can be listed (never */suggested).

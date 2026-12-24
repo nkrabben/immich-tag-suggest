@@ -3,7 +3,7 @@
   import { page } from '$app/state';
   import { goto } from '$app/navigation';
   import { api, ApiError, type Item, type Page, type Tag } from '$lib/api';
-  import { refreshStatus, toast } from '$lib/stores.svelte';
+  import { app, refreshStatus, toast } from '$lib/stores.svelte';
 
   const PAGE = 200;
 
@@ -34,7 +34,7 @@
   // Mutations go through one queue so "undo" always matches the server's
   // last action even when the user is faster than the network.
   let queue: Promise<unknown> = Promise.resolve();
-  let history: { removed: Item[]; decision: string }[] = [];
+  let history: { removed: Item[]; decision: string; tag: number | null }[] = [];
 
   let gridEl = $state<HTMLElement>();
   let sentinel = $state<HTMLElement>();
@@ -89,6 +89,18 @@
     return p;
   }
 
+  // Pending counts shown outside this page's grid (tag picker, sidebar badge,
+  // dashboard) change at once; refreshStatus() then brings the server's numbers.
+  function bumpPending(tag: number | null, n: number) {
+    const t = tags.find((x) => x.id === tag);
+    if (t) t.pending = Math.max(0, t.pending + n);
+    if (app.status) {
+      app.status.pending_total = Math.max(0, app.status.pending_total + n);
+      const st = app.status.tags.find((x) => x.id === tag);
+      if (st) st.pending = Math.max(0, st.pending + n);
+    }
+  }
+
   function decide(decision: 'accept' | 'reject') {
     const ts = targets;
     if (!ts.length) return;
@@ -99,7 +111,9 @@
     cursor = Math.min(cursor, Math.max(0, items.length - 1));
     counts.pending -= ts.length;
     counts[decision === 'accept' ? 'accepted' : 'rejected'] += ts.length;
-    const entry = { removed: ts, decision };
+    const tag = tagId;
+    bumpPending(tag, -ts.length);
+    const entry = { removed: ts, decision, tag };
     history.push(entry);
     if (items.length < 40) loadMore();
 
@@ -112,6 +126,7 @@
         restore(ts);
         counts.pending += ts.length;
         counts[decision === 'accept' ? 'accepted' : 'rejected'] -= ts.length;
+        bumpPending(tag, ts.length);
         history = history.filter((h) => h !== entry);
         toast(`Couldn't save: ${e.message}`, 'error');
       });
@@ -131,9 +146,10 @@
           restore(last.removed);
           counts.pending += last.removed.length;
           counts[last.decision === 'accept' ? 'accepted' : 'rejected'] -= last.removed.length;
+          bumpPending(last.tag, last.removed.length);
           cursor = items.findIndex((i) => i.id === last.removed[0].id);
         } else {
-          reset();
+          loadTags().then(reset); // undid something we can't see: reload counts too
         }
         toast('Undone');
         refreshStatus();

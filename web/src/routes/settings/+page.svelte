@@ -4,7 +4,7 @@
   import { refreshStatus, toast } from '$lib/stores.svelte';
 
   type Settings = { schedule_cron: string; show_suggested_in_immich: boolean; auto_track_min_photos: number | null;
-    dry_run: boolean; env: { dry_run_forced: boolean; immich_url: string; immich_public_url: string; api_key_set: boolean } };
+    dry_run: boolean; exclude_tags: { id: string; name: string }[]; env: { dry_run_forced: boolean; immich_url: string; immich_public_url: string; api_key_set: boolean } };
   type PW = { id: number; kind: string; tag_name: string | null; immich_tag_id: string; asset_id: string; created_at: string };
   type Preview = { valid: boolean; error: string | null; description: string | null; next: string[] };
 
@@ -16,6 +16,10 @@
   let autoN = $state(20);
   let askQueue = $state(false); // Apply/Discard prompt when turning dry run off
   let busy = $state(false);
+  // Exclude-tag picker
+  let exQ = $state('');
+  let exFound = $state<{ immich_tag_id: string; name: string; photo_count: number }[]>([]);
+  let exTimer: ReturnType<typeof setTimeout>;
 
   async function load() {
     [st, queue] = await Promise.all([api.get<Settings>('/api/settings'), api.get<typeof queue>('/api/pending-writes')]);
@@ -39,6 +43,7 @@
       const r = await api.put<any>('/api/settings', body);
       if (r.applied) toast(`Applied ${r.applied.applied} change(s)${r.applied.failed ? `, ${r.applied.failed} failed` : ''}`);
       else if (r.discarded != null) toast(`Discarded ${r.discarded} queued change(s)`);
+      else if (r.expired) toast(`Saved · ${r.expired} pending suggestion${r.expired === 1 ? '' : 's'} removed`);
       else toast(ok);
       await load();
       refreshStatus();
@@ -48,6 +53,23 @@
     } finally {
       busy = false;
     }
+  }
+
+  function exSearch() {
+    clearTimeout(exTimer);
+    exTimer = setTimeout(async () => {
+      try {
+        exFound = exQ.trim() ? await api.get<typeof exFound>(`/api/immich-tags?q=${encodeURIComponent(exQ.trim())}`) : [];
+      } catch (e: any) {
+        toast(e.message, 'error');
+      }
+    }, 200);
+  }
+
+  function setExcluded(ids: string[]) {
+    exQ = '';
+    exFound = [];
+    save({ exclude_tag_ids: ids });
   }
 
   function setDryRun(on: boolean) {
@@ -93,6 +115,28 @@
       <input type="number" min="1" bind:value={autoN} disabled={!autoOn || busy}
         onchange={() => save({ auto_track_min_photos: autoN })} /> photos
     </label>
+
+    <h3>Never suggest photos with these tags</h3>
+    <div class="row chips">
+      {#each st.exclude_tags as t (t.id)}
+        <span class="chip">{t.name}
+          <button class="x" aria-label="Remove {t.name}" disabled={busy}
+            onclick={() => setExcluded(st!.exclude_tags.filter((x) => x.id !== t.id).map((x) => x.id))}>×</button>
+        </span>
+      {:else}<span class="muted small">None</span>{/each}
+    </div>
+    <input type="search" placeholder="Add a tag…" bind:value={exQ} oninput={exSearch} disabled={busy} aria-label="Add excluded tag" />
+    {#if exFound.length}
+      <ul class="found">
+        {#each exFound.filter((f) => !st!.exclude_tags.some((x) => x.id === f.immich_tag_id)) as f (f.immich_tag_id)}
+          <li><button onclick={() => setExcluded([...st!.exclude_tags.map((x) => x.id), f.immich_tag_id])}>{f.name}</button>
+            <span class="muted small">{f.photo_count} photos</span></li>
+        {/each}
+      </ul>
+    {/if}
+    <p class="muted small">Applies to every tracked tag, and child tags count too (excluding <em>Private</em> also
+      excludes <em>Private/Kids</em>). Pending suggestions for these photos are removed when you save. Removing a tag
+      from this list re-checks older photos on the next run.</p>
   </section>
 
   <section class="card">
@@ -149,6 +193,13 @@
   .err { color: var(--bad); }
   label.row { margin: .4rem 0; }
   input[type=number] { width: 5rem; }
+  h3 { font-size: 1rem; margin: 1rem 0 .4rem; }
+  .chips { flex-wrap: wrap; gap: .4rem; margin-bottom: .5rem; }
+  .chip { display: inline-flex; align-items: center; gap: .25rem; background: var(--primary-soft); color: var(--primary);
+    border-radius: 999px; padding: .15rem .3rem .15rem .7rem; font-size: .9rem; }
+  .chip .x { border: none; background: none; color: inherit; padding: 0 .3rem; font-size: 1rem; line-height: 1; cursor: pointer; }
+  .found { list-style: none; padding: 0; margin: .4rem 0; max-height: 14rem; overflow: auto; }
+  .found li { display: flex; align-items: center; gap: .5rem; padding: .15rem 0; }
   .modal { position: fixed; inset: 0; background: #0008; display: grid; place-items: center; z-index: 60; padding: 1rem; }
   .modal .card { max-width: 480px; }
 </style>
