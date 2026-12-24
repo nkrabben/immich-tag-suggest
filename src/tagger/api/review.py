@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import mimetypes
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -18,6 +19,12 @@ from ..writes import SafetyError
 from .context import Ctx, get_ctx
 
 log = logging.getLogger(__name__)
+
+# Immich can write thumbnails as JPEG XL, WebP or AVIF. Slim images have no
+# /etc/mime.types, and without it Python doesn't know these, so FileResponse
+# would send text/plain.
+for _ext, _type in ((".jxl", "image/jxl"), (".webp", "image/webp"), (".avif", "image/avif")):
+    mimetypes.add_type(_type, _ext)
 router = APIRouter(prefix="/api")
 
 STATUSES = ("pending", "accepted", "rejected", "expired")
@@ -123,7 +130,11 @@ def media_file(ctx: Ctx, db_path: str) -> Path | None:
     would land outside it (prefix mismatch, '..', symlinks out)."""
     prefix = ctx.cfg.media_prefix + "/"
     if not db_path.startswith(prefix):
-        log.warning("thumbnail path outside IMMICH_MEDIA_PREFIX: %s", db_path)
+        # Usual cause: the prefix doesn't match this Immich's layout. Say what to set.
+        head, sep, _ = db_path.partition("/thumbs/")
+        hint = f"; set IMMICH_MEDIA_PREFIX={head}" if sep else ""
+        log.warning("thumbnail path outside IMMICH_MEDIA_PREFIX=%s: %s%s",
+                    ctx.cfg.media_prefix, db_path, hint)
         return None
     root = ctx.cfg.media_path.resolve()
     p = (root / db_path[len(prefix):]).resolve()
