@@ -278,7 +278,7 @@ def test_phone_settings_connection_and_servers(server, phone, pg):
 
 def test_no_page_is_wider_than_a_phone(server, phone, world):
     page = phone
-    for path in ("", "sort", "review", "tags", f"tags/{world.tags['Dog']}", "runs", "runs/1", "settings", "settings/sorting", "settings/schedule",
+    for path in ("", "sort", "review", "review/mistakes", "tags", f"tags/{world.tags['Dog']}", "runs", "runs/1", "settings", "settings/sorting", "settings/schedule",
                  "settings/suggestions", "settings/safety", "settings/connection", "settings/servers"):
         page.goto(f"{server['base']}/{path}")
         page.wait_for_load_state("networkidle")

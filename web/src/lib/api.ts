@@ -48,7 +48,7 @@ export interface Run {
 export interface TagCounts { pending: number; accepted: number; rejected: number; accept_rate: number | null }
 export interface Status {
   last_run: Run | null; running_run_id: number | null; next_run: string | null; nightly_tags: number; pending_total: number;
-  new_tags: number; tags: ({ id: number; name: string; enabled: boolean; status: string; scheduled: boolean } & TagCounts)[];
+  new_tags: number; mistakes: number | null; tags: ({ id: number; name: string; enabled: boolean; status: string; scheduled: boolean } & TagCounts)[];
   dry_run: { on: boolean; forced: boolean; queued: number }; banners: Banner[];
 }
 export interface Tag extends TagCounts {

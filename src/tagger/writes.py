@@ -8,8 +8,11 @@ audit log:
 Safety rules enforced here, not left to callers:
 - writes only ever touch the tag owner's assets (owner checked against
   Immich's DB at write time, not just trusted from our own rows)
-- a real (non-/suggested) tag is only removed when allow_real_remove=True,
-  which only undo of the app's own accept passes
+- a real (non-/suggested) tag is only removed when allow_real_remove=True.
+  Two callers pass it: undo, for a tag the app itself added, and "Change to" in
+  Review → Mistakes, for the one photo and tag the user tapped
+- a removal that is half of a change (decision_ref) is sent only once the new
+  tag was added, so a failure never leaves the photo without either
 """
 
 from __future__ import annotations
@@ -159,7 +162,7 @@ class Writer:
         self._check_assets_owned(s, [r.asset_id for r in rows])
         # Batch consecutive rows with the same (kind, tag) so order is kept.
         for (kind, tag_id), grp in groupby(rows, key=lambda r: (r.kind, r.immich_tag_id)):
-            grp = list(grp)
+            grp = [r for r in grp if self._may_send(s, r)]
             for i in range(0, len(grp), APPLY_BATCH):
                 chunk = grp[i : i + APPLY_BATCH]
                 ids = [r.asset_id for r in chunk]
@@ -185,6 +188,16 @@ class Writer:
                         # Failed writes stay failed: no retry loop (spec §3 locked-folder caveat).
                         r.status, r.error_text = "failed", (w.error if w else "no result from Immich")
                         log.warning("immich write failed: %s asset=%s tag=%s: %s", kind, r.asset_id, tag_id, r.error_text)
+
+    @staticmethod
+    def _may_send(s: Session, r: PendingWrite) -> bool:
+        if r.kind != "tag_remove" or r.decision_ref is None:
+            return True
+        add = s.get(PendingWrite, r.decision_ref)
+        if add is not None and add.status == "applied":
+            return True
+        r.status, r.error_text = "failed", "kept: the new tag wasn't added"
+        return False
 
     def _resolve_placeholders(self, s: Session, rows: list[PendingWrite]) -> None:
         made: dict[str, str] = {}

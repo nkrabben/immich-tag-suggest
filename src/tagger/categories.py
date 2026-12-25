@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 from .immich_db import ImmichDB, ImmichTag
 from .runner import Runner
 from .scorer import MIN_POSITIVES, l2_normalize
-from .state import ActionLog, PendingWrite, SortAnswer, get_setting, utcnow
+from .state import ActionLog, PendingWrite, SortAnswer, TagKeep, get_setting, utcnow
 from .writes import Writer, new_tag, split_new_tag
 
 MAX_EXAMPLES = 300  # per tag; keeps loading and training quick
@@ -51,6 +51,7 @@ class Chooser:
     centroids: np.ndarray  # [classes, dim]
     margin: float  # least lead over the runner-up to preselect; inf = never
     typical: np.ndarray  # per class: least similarity to its centroid
+    held_out: np.ndarray  # [examples, classes]: scores of each by a model that never saw it
 
     def rank(self, x: np.ndarray) -> list[tuple[list[str], str | None]]:
         """Per row: (tags best first, the preselected tag or None)."""
@@ -100,7 +101,7 @@ def train(examples: dict[str, np.ndarray]) -> Chooser | None:
             best = (acc, coef, loo)
     assert best is not None
     _, coef, loo = best
-    return Chooser(tags, coef, l2_normalize(sums), _margin(loo, y), typical)
+    return Chooser(tags, coef, l2_normalize(sums), _margin(loo, y), typical, loo)
 
 
 def _margin(loo: np.ndarray, y: np.ndarray) -> float:
@@ -398,6 +399,78 @@ def next_units(db: ImmichDB, cats: list[Category], lib: Library, photos: list[tu
         for u, r in zip(whole, ranked[len(flat):]):
             u.answers[c.id] = r
     return units, more
+
+
+# ---- mistakes -----------------------------------------------------------------
+
+
+@dataclass
+class Mistake:
+    asset: str
+    tag: str  # the one it has
+    top: list[str]  # what it looks like instead, best first
+    lead: float
+
+
+def mistakes(s: Session, db: ImmichDB, owner: str, cat: Category) -> list[Mistake]:
+    """Own photos whose tag the category's other photos argue against: a model
+    that never saw the photo would confidently have preselected another tag."""
+    mine = own_photos(s, db, owner)
+    tagged = library(s, db, owner, {}, [cat]).tagged[cat.id]
+    ex = _examples(cat, tagged)
+    single = {a: next(iter(t)) for a, t in tagged.items() if len(t) == 1}
+    ids, mat = db.embeddings(single)
+    row = {a: i for i, a in enumerate(ids)}
+    names = {o: [a for a in v if a in row] for o, v in ex.items()}
+    model = train({o: mat[[row[a] for a in v]] for o, v in names.items()})
+    if model is None or len(model.tags) < 2:
+        return []
+    assets = [a for t in model.tags for a in names[t]]
+    scores = [model.held_out]
+    # Photos beyond the examples were never seen by the model anyway.
+    seen = set(assets)
+    rest = [a for a, t in single.items() if a in row and a not in seen and t in model.tags]
+    if rest:
+        scores.append(np.c_[mat[[row[a] for a in rest]], np.ones(len(rest))] @ model.weights)
+    assets += rest
+    z = np.vstack(scores)
+    has = np.array([model.tags.index(single[a]) for a in assets])
+    order = np.argsort(-z, axis=1, kind="stable")
+    i = np.arange(len(assets))
+    best = order[:, 0]
+    sure = z[i, best] - z[i, order[:, 1]] >= model.margin
+    typical = np.einsum("ij,ij->i", mat[[row[a] for a in assets]], model.centroids[best]) >= model.typical[best]
+
+    settled = set(s.execute(select(TagKeep.asset_id, TagKeep.immich_tag_id)).tuples())
+    settled |= set(s.execute(select(PendingWrite.asset_id, PendingWrite.immich_tag_id)
+                             .where(PendingWrite.status == "queued")).tuples())
+    out = [Mistake(assets[k], single[assets[k]], [model.tags[j] for j in order[k] if j != has[k]][:TOP_N],
+                   float(z[k, best[k]] - z[k, has[k]]))
+           for k in np.flatnonzero((best != has) & sure & typical)
+           if assets[k] in mine and (assets[k], single[assets[k]]) not in settled]
+    return sorted(out, key=lambda m: (-m.lead, m.asset))
+
+
+def settle(s: Session, db: ImmichDB, writer: Writer, owner: str, cat: Category, asset: str, tag: str, to: str | None) -> dict:
+    """to=None: the tag is right, remember that. Otherwise swap it for `to`."""
+    if tag not in cat.options or (tag, asset) not in db.tag_links(owner, [tag]):
+        raise SortError("The photo no longer has this tag. Reload the page.")
+    if to is not None and (to == tag or to not in cat.options):
+        raise SortError(f"That tag can't be chosen in {cat.name}")
+    action = ActionLog(suggestion_ids=[], decision="keep" if to is None else "change", writes_performed=[])
+    s.add(action)
+    s.flush()
+    writes: list[PendingWrite] = []
+    if to is None:
+        if not s.scalar(select(TagKeep.id).where(TagKeep.asset_id == asset, TagKeep.immich_tag_id == tag)):
+            s.add(TagKeep(asset_id=asset, immich_tag_id=tag, action_id=action.id))
+    else:
+        writes = writer.request(s, "tag_add", to, [asset])
+        writes += writer.request(s, "tag_remove", tag, [asset], decision_ref=writes[0].id, allow_real_remove=True)
+        log_writes(action, writes)
+    bad = next((w for w in writes if w.status == "failed"), None)
+    return {"action_id": action.id, "queued": sum(w.status == "queued" for w in writes),
+            "applied": sum(w.status == "applied" for w in writes), "error": bad.error_text if bad else None}
 
 
 # ---- answers ------------------------------------------------------------------

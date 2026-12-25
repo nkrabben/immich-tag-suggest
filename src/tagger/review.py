@@ -7,7 +7,7 @@ from datetime import timedelta
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
-from .state import ActionLog, Decision, PendingWrite, SortAnswer, Suggestion, TrackedTag, utcnow
+from .state import ActionLog, Decision, PendingWrite, SortAnswer, Suggestion, TagKeep, TrackedTag, utcnow
 from .writes import Writer
 
 UNDO_WINDOW = timedelta(seconds=30)
@@ -83,9 +83,11 @@ def undo(s: Session, writer: Writer, action_id: int | None = None) -> dict:
         )
         sg.status, sg.decided_at = "pending", None
     s.execute(delete(SortAnswer).where(SortAnswer.action_id == action.id))
+    s.execute(delete(TagKeep).where(TagKeep.action_id == action.id))
 
     reverted = 0
-    for w in action.writes_performed:
+    # Last first: a changed tag is put back before its replacement goes.
+    for w in reversed(action.writes_performed):
         pw = s.get(PendingWrite, w["pending_write_id"])
         if pw is None:
             continue
@@ -95,8 +97,8 @@ def undo(s: Session, writer: Writer, action_id: int | None = None) -> dict:
         elif pw.status == "applied" and (pw.error_text or "").startswith("noop"):
             pass  # we changed nothing in Immich, so there's nothing to revert
         elif pw.status == "applied":
-            # Inverse write. Removing a real tag is allowed only here, and only
-            # because this action added it.
+            # Inverse write. Removing a real tag is allowed here because this
+            # action added it.
             inverse = "tag_remove" if pw.kind == "tag_add" else "tag_add"
             writer.request(s, inverse, pw.immich_tag_id, [pw.asset_id], allow_real_remove=inverse == "tag_remove")
             reverted += 1

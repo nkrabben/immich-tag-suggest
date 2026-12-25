@@ -4,6 +4,7 @@
   import { goto } from '$app/navigation';
   import { api, ApiError, type Item, type Page, type Tag } from '$lib/api';
   import { app, refreshStatus, toast } from '$lib/stores.svelte';
+  import ReviewTabs from '$lib/ReviewTabs.svelte';
 
   const PAGE = 200;
 
@@ -317,7 +318,7 @@
 
 <div class="top row">
   <h1>Review</h1>
-  <span class="muted progress" data-testid="progress">{reviewed} of {total} reviewed</span>
+  <ReviewTabs on="matches" />
 </div>
 <div class="tools">
   {#if tags.length}
@@ -345,6 +346,7 @@
 {#if !tags.length && !loading}
   <div class="card empty">No tracked tags yet. <a href="/tags">Track a tag</a>, then <a href="/runs">start a run</a>.</div>
 {:else}
+  <p class="muted progress" data-testid="progress">{reviewed} of {total} reviewed</p>
   <p class="muted hint keys">
     Click to select, shift-click for a range, double-click to view large. <kbd>A</kbd> accept · <kbd>R</kbd> reject · <kbd>O</kbd> open in Immich ·
     <kbd>F</kbd> fast mode · arrows move · <kbd>Ctrl</kbd>+<kbd>Z</kbd> undo
@@ -444,7 +446,7 @@
   .tools button { flex: none; }
   .options { display: flex; flex-wrap: wrap; gap: .5rem 1.5rem; margin-bottom: .6rem; padding: .75rem 1rem; }
   .options label { display: flex; align-items: center; gap: .5rem; min-height: 40px; }
-  .progress { font-variant-numeric: tabular-nums; }
+  .progress { font-variant-numeric: tabular-nums; font-size: .85rem; margin: 0 0 .15rem; }
   .hint { font-size: .8rem; margin: 0 0 .5rem; display: flex; align-items: center; flex-wrap: wrap; gap: .25rem; }
   .hint.touch { display: none; }
   /* Selection dock: the two decisions get the room, everything else is a text link above them. */

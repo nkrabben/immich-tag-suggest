@@ -328,6 +328,67 @@ def test_coverage_and_sorting_a_gap(sc, sw, pg):
     assert sc.get("/api/coverage").json()["total"] == 300
 
 
+@pytest.fixture
+def mislabelled(sw, pg):
+    """A Beach photo tagged City instead, for one test."""
+    beach, city = sw.tags["Place/Beach"], sw.tags["Place/City"]
+    a = sorted(a for a, t in sw.lib.tag_assets if t == beach)[0]
+    move = 'UPDATE tag_asset SET "tagsId" = %s WHERE "assetsId" = %s AND "tagsId" = %s'
+    with pg.connect("sortworld") as c:
+        c.execute(move, (city, a, beach))
+        yield a, city, beach
+        c.execute(move, (beach, a, city))
+
+
+def test_mistakes_found_kept_and_changed(sc, sw, mislabelled):
+    a, city, beach = mislabelled
+    place = sw.tags["Place"]
+    assert sc.get("/api/status").json()["mistakes"] is None
+    assert {c["name"] for c in sc.get("/api/mistakes/categories").json()} == {"Place", "Subject"}
+    find = lambda: sc.get("/api/mistakes", params={"category": place}).json()  # noqa: E731
+    d = find()
+    assert d["items"][0]["asset_id"] == a and d["items"][0]["tag_id"] == city and d["items"][0]["top"][0] == beach
+    assert d["total"] <= 5  # hardly any of the 239 right ones
+    assert sc.get("/api/status").json()["mistakes"] == d["total"]
+
+    settle = lambda to: sc.post("/api/mistakes/settle", json={"category": place, "asset_id": a, "tag_id": city, "to": to})  # noqa: E731
+    assert settle(city).status_code == 409 and settle(sw.tags["Subject/Dog"]).status_code == 409
+    r = settle(None).json()  # keep
+    assert a not in [i["asset_id"] for i in find()["items"]]
+    sc.post("/api/sort/undo", json={"action_id": r["action_id"]})
+    assert a in [i["asset_id"] for i in find()["items"]]
+
+    r = settle(beach).json()  # change, in dry run
+    assert r["queued"] == 2 and sc.mock.writes == []
+    assert a not in [i["asset_id"] for i in find()["items"]]
+    sc.mock.tag_assets[city] = {a}
+    sc.put("/api/settings", json={"dry_run": False, "queued_writes": "apply"})
+    assert [(m, p.split("/")[3]) for m, p, _ in sc.mock.writes] == [("PUT", beach), ("DELETE", city)]
+
+
+def test_change_never_loses_the_old_tag(sc, sw, mislabelled):
+    a, city, beach = mislabelled
+    sc.mock.tag_assets[city] = {a}
+    body = {"category": sw.tags["Place"], "asset_id": a, "tag_id": city, "to": beach}
+    # Queued, then the new tag turns out to be refused by Immich: the old one stays.
+    sc.post("/api/mistakes/settle", json=body)
+    sc.mock.locked_assets.add(a)
+    r = sc.put("/api/settings", json={"dry_run": False, "queued_writes": "apply"}).json()
+    assert r["applied"] == {"applied": 0, "failed": 2}
+    assert [m for m, _, _ in sc.mock.writes] == ["PUT"] and sc.mock.tag_assets[city] == {a}
+    # The same when live.
+    r = sc.post("/api/mistakes/settle", json=body).json()
+    assert "Locked" in r["error"] and [m for m, _, _ in sc.mock.writes] == ["PUT", "PUT"]
+    # And undo puts the old tag back before taking the new one off.
+    sc.mock.locked_assets.clear()
+    r = sc.post("/api/mistakes/settle", json=body).json()
+    assert r["applied"] == 2 and sc.mock.tag_assets == {city: set(), beach: {a}}
+    sc.mock.requests.clear()
+    assert sc.post("/api/sort/undo", json={"action_id": r["action_id"]}).status_code == 200
+    assert [(m, p.split("/")[3]) for m, p, _ in sc.mock.writes] == [("PUT", city), ("DELETE", beach)]
+    assert sc.mock.tag_assets == {city: {a}, beach: set()}
+
+
 def test_train_edge_cases():
     rng = np.random.default_rng(0)
     v = lambda c, n: categories.l2_normalize(c + 0.3 * rng.normal(size=(n, 16)))  # noqa: E731

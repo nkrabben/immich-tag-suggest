@@ -113,6 +113,7 @@ class PendingWrite(Base):
     kind: Mapped[str] = mapped_column(String)  # tag_add|tag_remove
     immich_tag_id: Mapped[str] = mapped_column(String)
     asset_id: Mapped[str] = mapped_column(String)  # always a tag owner's asset
+    # For a tag_remove that is half of a tag change: the tag_add it depends on.
     decision_ref: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     status: Mapped[str] = mapped_column(String, default="queued")
@@ -143,6 +144,17 @@ class SortAnswer(Base):
     write_id: Mapped[int | None] = mapped_column(ForeignKey("pending_write.id"), nullable=True)
     action_id: Mapped[int] = mapped_column(ForeignKey("action_log.id"))
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class TagKeep(Base):
+    """Review → Mistakes: the user says this tag is right, so don't ask again."""
+
+    __tablename__ = "tag_keep"
+    __table_args__ = (UniqueConstraint("asset_id", "immich_tag_id"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    asset_id: Mapped[str] = mapped_column(String)
+    immich_tag_id: Mapped[str] = mapped_column(String)
+    action_id: Mapped[int] = mapped_column(ForeignKey("action_log.id"))
 
 
 class Run(Base):
@@ -229,6 +241,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "exclude_tags": [],
     # Sort: photos with tag_id get one tag from each category (a parent tag).
     "sort": {"tag_id": None, "category_ids": []},
+    "mistakes": None,  # {category: possible mistakes when last checked}, for Home
     "dry_run": True,
     "model_fingerprint": None,
     "fingerprint_asset_ids": [],

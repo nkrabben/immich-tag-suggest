@@ -75,6 +75,7 @@ def status(ctx: Ctx = Depends(get_ctx)) -> dict:
             "nightly_tags": sum(t.scheduled and t.enabled and t.status == "active" for t in tags),
             "pending_total": sum(t["pending"] for t in per_tag),
             "new_tags": new_tags,
+            "mistakes": sum(m.values()) if (m := get_setting(s, "mistakes")) is not None else None,  # None = never checked
             "tags": per_tag,
             "dry_run": {"on": dry, "forced": ctx.cfg.dry_run_forced, "queued": queued},
             "banners": banners,

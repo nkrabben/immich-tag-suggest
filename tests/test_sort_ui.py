@@ -13,6 +13,11 @@ def world(pg):
     """test_ui's server fixture, on the sorting library."""
     w = build_sort_world()
     w.tags["Dog"] = w.tags["Subject/Dog"]  # the tag that fixture tracks
+    # One Beach photo mislabelled City, for Mistakes.
+    a = sorted(a for a, t in w.lib.tag_assets if t == w.tags["Place/Beach"])[0]
+    w.lib.tag_assets.remove((a, w.tags["Place/Beach"]))
+    w.lib.tag_assets.add((a, w.tags["Place/City"]))
+    w.wrong = a
     pg.create_db("world_sort_ui")
     with pg.connect("world_sort_ui") as c:
         w.lib.load(c)
@@ -125,3 +130,31 @@ def test_coverage_leads_to_sorting(server, page, world):  # noqa: F811
     page.get_by_role("region", name="Place").get_by_role("button", name="None").click()
     page.get_by_role("button", name="Save").click()
     page.wait_for_function("!document.querySelector('[data-testid=left]').textContent.includes('66 of')")
+
+
+def test_mistakes(server, page, world):  # noqa: F811
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.goto(f"{server['base']}/review")
+    page.get_by_role("link", name="Mistakes").click()
+    img = page.locator(".photo img")
+    img.wait_for()
+    assert world.wrong in img.get_attribute("src")
+    page.get_by_text("but looks more like Beach").wait_for()
+    page.wait_for_function("!document.querySelector('[data-testid=found]').textContent.includes('looking')")
+    if SHOTS:
+        page.wait_for_timeout(400)
+        page.screenshot(path=str(SHOTS / "mistakes.png"))
+    page.get_by_role("button", name="Change to Beach").click()
+    page.wait_for_function(f"!document.querySelector('.photo img')?.src.includes('{world.wrong}')")
+    q = server["http"].get("/api/pending-writes").json()["items"]
+    assert sorted(w["kind"] for w in q) == ["tag_add", "tag_remove"]
+    page.get_by_role("button", name="Undo").click()
+    page.wait_for_function(f"document.querySelector('.photo img')?.src.includes('{world.wrong}')")
+    page.get_by_role("button", name="Keep City").click()
+    page.wait_for_function(f"!document.querySelector('.photo img')?.src.includes('{world.wrong}')")
+    assert page.evaluate("document.documentElement.scrollWidth") <= 390
+    page.goto(server["base"])
+    page.get_by_text("Check for mistakes").wait_for()
+    if SHOTS:
+        page.wait_for_timeout(600)
+        page.screenshot(path=str(SHOTS / "home.png"))
