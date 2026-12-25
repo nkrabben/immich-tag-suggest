@@ -3,18 +3,22 @@
   import { api } from '$lib/api';
   import { toast } from '$lib/stores.svelte';
 
-  type T = { id: string; name: string; photo_count: number; parent: boolean };
+  type T = { id: string; name: string; photo_count: number; options: { id: string; name: string }[] };
   type Setup = { tag_id: string | null; category_ids: string[]; tags: T[] };
 
   let st = $state<Setup | null>(null);
   let err = $state('');
   let tagId = $state('');
   let cats = $state<string[]>([]);
+  let q = $state('');
   let busy = $state(false);
   let el = $state<HTMLElement>();
 
-  const name = (id: string) => st?.tags.find((t) => t.id === id)?.name ?? '';
-  const parents = $derived(st?.tags.filter((t) => t.parent && t.id !== tagId && !cats.includes(t.id)) ?? []);
+  // The tag being sorted is never an option, so a parent with only that one drops out.
+  const parents = $derived((st?.tags ?? [])
+    .map((t) => ({ ...t, options: t.options.filter((o) => o.id !== tagId) }))
+    .filter((t) => (t.options.length && t.id !== tagId) || cats.includes(t.id)));
+  const shown = $derived(parents.filter((t) => t.name.toLowerCase().includes(q.trim().toLowerCase())));
   const changed = $derived(!!st && ((st.tag_id ?? '') !== tagId || st.category_ids.join() !== cats.join()));
 
   function use(s: Setup) {
@@ -35,10 +39,16 @@
     }
   }
 
-  function move(i: number, d: number) {
-    const c = [...cats];
-    [c[i], c[i + d]] = [c[i + d], c[i]];
-    cats = c;
+  // Kept in list order, which is the order Sort asks in.
+  function toggle(id: string) {
+    const on = new Set(cats);
+    on.has(id) ? on.delete(id) : on.add(id);
+    cats = (st?.tags ?? []).filter((t) => on.has(t.id)).map((t) => t.id);
+  }
+
+  function preview(t: T): string {
+    const n = t.options.length;
+    return t.options.slice(0, 4).map((o) => o.name).join(', ') + (n > 4 ? ` +${n - 4}` : '');
   }
 
   onMount(async () => {
@@ -66,22 +76,17 @@
     </label>
     <p class="muted small">Its child tags count too. This tag is never removed from a photo; the app remembers which are done.</p>
 
-    <h3>Categories</h3>
-    {#each cats as c, i (c)}
-      <div class="cat">
-        <span>{name(c)}</span>
-        <div class="spacer"></div>
-        <button class="mini" aria-label="Move {name(c)} up" disabled={busy || i === 0} onclick={() => move(i, -1)}>↑</button>
-        <button class="mini" aria-label="Move {name(c)} down" disabled={busy || i === cats.length - 1} onclick={() => move(i, 1)}>↓</button>
-        <button class="mini" aria-label="Remove {name(c)}" disabled={busy} onclick={() => (cats = cats.filter((x) => x !== c))}>×</button>
-      </div>
-    {:else}<p class="muted small">None yet</p>{/each}
-    <select aria-label="Add a category" value="" disabled={busy || !parents.length}
-      onchange={(e) => { if (e.currentTarget.value) cats = [...cats, e.currentTarget.value]; e.currentTarget.value = ''; }}>
-      <option value="">{parents.length ? 'Add a category…' : 'No more parent tags'}</option>
-      {#each parents as t (t.id)}<option value={t.id}>{t.name}</option>{/each}
-    </select>
-    <p class="muted small">Any tag with tags under it can be a category. With <em>Place/Beach</em> and <em>Place/Home</em>, <em>Place</em> is the category.</p>
+    <h3 id="cats-label">Categories {#if cats.length}<span class="muted small">{cats.length} selected</span>{/if}</h3>
+    {#if parents.length > 8}<input type="search" placeholder="Search…" aria-label="Search categories" bind:value={q} />{/if}
+    <div class="list" role="group" aria-labelledby="cats-label">
+      {#each shown as t (t.id)}
+        <label class="cat">
+          <input type="checkbox" checked={cats.includes(t.id)} disabled={busy} onchange={() => toggle(t.id)} aria-label={t.name} />
+          <span>{t.name}<br /><span class="muted small">{preview(t) || 'No tags to choose from'}</span></span>
+        </label>
+      {:else}<p class="muted small">{q ? 'No match' : 'No parent tags in Immich yet'}</p>{/each}
+    </div>
+    <p class="muted small">Each category offers only the tags directly under it. A tag that has tags of its own isn't offered; it's listed here as its own category.</p>
     <div class="row"><button class="primary" disabled={busy || !changed} onclick={save}>Save</button></div>
   {/if}
 </section>
@@ -94,6 +99,7 @@
   .err { color: var(--bad); }
   .field { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
   select { max-width: 100%; }
-  .cat { display: flex; align-items: center; gap: .25rem; max-width: 420px; padding: .15rem 0; }
-  .mini { min-width: 40px; min-height: 40px; padding: 0; }
+  .list { max-height: 50vh; overflow: auto; margin: .4rem 0; }
+  .cat { display: flex; align-items: center; gap: .75rem; min-height: 48px; padding: .3rem 0; overflow-wrap: anywhere; }
+  .cat input { width: 20px; height: 20px; flex: none; }
 </style>

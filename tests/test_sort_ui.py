@@ -31,8 +31,10 @@ def test_sort_flow(server, page, world):  # noqa: F811
     page.goto(f"{server['base']}/sort")
     page.get_by_role("link", name="Set up sorting").click()
     page.get_by_label("Sort photos tagged").select_option(world.tags["Inbox"])
-    for c in ("Place", "Subject"):
-        page.get_by_label("Add a category").select_option(world.tags[c])
+    boxes = page.get_by_role("group", name="Categories")
+    assert boxes.get_by_role("checkbox").count() == 4  # Outer has no options of its own
+    for c in ("Subject", "Place"):
+        boxes.get_by_role("checkbox", name=c, exact=True).check()
     assert page.locator("#sorting h2").bounding_box()["y"] < 400  # the link lands on the card
     shot("sort-setup.png")
     page.locator("#sorting").get_by_role("button", name="Save").click()

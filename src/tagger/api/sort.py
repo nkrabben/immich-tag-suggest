@@ -21,18 +21,21 @@ class Setup(BaseModel):
 
 @router.get("/setup")
 def get_setup(ctx: Ctx = Depends(get_ctx)) -> dict:
-    """The setup plus every tag to choose from; parents can be categories."""
+    """The setup plus every tag; those with options can be categories."""
     with ctx.sessions.begin() as s:
         owner = ctx.tag_owner(s)
         conf = get_setting(s, "sort") or {}
     with ctx.provider.db() as db:
         tags = db.owner_tags(owner)
-    live, parents = {t.id for t in tags}, {t.parent_id for t in tags}
+    live = {t.id: t for t in tags}
+    opts = categories.options(live)
     return {
         # Tags deleted in Immich drop out here, so saving again repairs the setup.
         "tag_id": conf.get("tag_id") if conf.get("tag_id") in live else None,
         "category_ids": [c for c in conf.get("category_ids", []) if c in live],
-        "tags": [{"id": t.id, "name": t.value, "photo_count": t.photo_count, "parent": t.id in parents} for t in tags],
+        "tags": [{"id": t.id, "name": t.value, "photo_count": t.photo_count,
+                  "options": [{"id": o.id, "name": o.value.removeprefix(t.value + "/")} for o in opts.get(t.id, [])]}
+                 for t in tags],
     }
 
 

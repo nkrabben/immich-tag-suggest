@@ -149,8 +149,10 @@ the app sets a hand-picked threshold back to auto.
 
 The **Sort** page goes through every photo of yours that has one tag, say
 `Inbox`, and asks for one tag from each category you chose. A category is a
-parent tag: with `Place/Beach` and `Place/Home`, `Place` is the category.
-Choose both in Settings → Sorting.
+parent tag, and offers only the tags directly under it that have no tags of
+their own. With `Place/Beach` and `Place/Abroad/Paris`, `Place` offers `Beach`,
+and `Place/Abroad` is a separate category offering `Paris`. Choose the tag and
+the categories in Settings → Sorting.
 
 - **Recommended** tags are already selected, so a photo with good guesses takes
   one tap. When the app isn't sure it says "pick one" and lists the likeliest

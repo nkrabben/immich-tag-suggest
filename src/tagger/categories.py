@@ -1,6 +1,7 @@
 """Sort: recommend one tag per category for photos carrying a chosen tag.
 
-A category is a parent tag; its options are the tags below it. Unlike a run,
+A category is a parent tag; its options are its direct children that have no
+children themselves (those are categories of their own). Unlike a run,
 which asks "does this photo fit this tag?", this compares a category's options
 against each other. Nothing here writes to Immich except save(), through Writer.
 """
@@ -131,21 +132,28 @@ def _below(tags: dict[str, ImmichTag], root: str) -> set[str]:
     return out
 
 
+def options(tags: dict[str, ImmichTag]) -> dict[str, list[ImmichTag]]:
+    """parent id -> its direct children that aren't parents themselves."""
+    parents = {t.parent_id for t in tags.values()}
+    out: dict[str, list[ImmichTag]] = {}
+    for t in tags.values():
+        if t.parent_id in tags and t.id not in parents:
+            out.setdefault(t.parent_id, []).append(t)
+    return out
+
+
 def check_setup(tags: dict[str, ImmichTag], tag_id: str, category_ids: list[str]) -> None:
     for i in (tag_id, *category_ids):
         if i not in tags:
             raise SortError("One of these tags no longer exists in Immich")
     source = _below(tags, tag_id) | {tag_id}
+    opts = options(tags)
     for c in category_ids:
         name = tags[c].value
         if c in source:
             raise SortError(f"{name} can't be a category: it is the tag to sort, or inside it")
-        below = _below(tags, c)
-        if not below - source:
-            raise SortError(f"{name} has no tags under it to choose from")
-        inner = next((o for o in category_ids if o in below), None)
-        if inner:
-            raise SortError(f"{tags[inner].value} is already part of {name}: use one or the other")
+        if not any(o.id not in source for o in opts.get(c, [])):
+            raise SortError(f"{name} has no tags directly under it to choose from")
 
 
 def setup(s: Session, db: ImmichDB, owner: str) -> tuple[ImmichTag, list[Category]] | None:
@@ -158,11 +166,12 @@ def setup(s: Session, db: ImmichDB, owner: str) -> tuple[ImmichTag, list[Categor
     if conf["tag_id"] not in tags:
         raise SortError("The tag to sort no longer exists in Immich. Choose another in Settings → Sorting.")
     source = _below(tags, conf["tag_id"]) | {conf["tag_id"]}
+    opts = options(tags)
     cats = []
     for c in conf["category_ids"]:
-        ids = _below(tags, c) - source if c in tags else set()
-        if ids:  # a category that lost all its tags has nothing to ask
-            cats.append(Category(c, tags[c].value, {i: tags[i] for i in tags if i in ids}))
+        found = {o.id: o for o in opts.get(c, []) if o.id not in source}
+        if found:  # a category that lost all its tags has nothing to ask
+            cats.append(Category(c, tags[c].value, found))
     if not cats:
         raise SortError("None of the categories has tags to choose from. Check Settings → Sorting.")
     return tags[conf["tag_id"]], cats
@@ -210,23 +219,11 @@ def library(s: Session, db: ImmichDB, owner: str, source: ImmichTag, cats: list[
 
 def _examples(cat: Category, tagged: dict[str, set[str]]) -> dict[str, list[str]]:
     """option -> photos showing it. A photo with several of the category's tags
-    counts for the most specific one, or for none if they're side by side."""
-    up = {o: t.parent_id for o, t in cat.options.items()}
-
-    def ancestors(o: str) -> set[str]:
-        out: set[str] = set()
-        p = up.get(o)
-        while p in up:
-            out.add(p)
-            p = up[p]
-        return out
-
+    says nothing about which one to choose, so it's left out."""
     out: dict[str, list[str]] = {o: [] for o in cat.options}
     for asset in sorted(tagged):
-        have = tagged[asset]
-        leaf = [o for o in have if have - {o} <= ancestors(o)]
-        if leaf:
-            out[leaf[0]].append(asset)
+        if len(tagged[asset]) == 1:
+            out[next(iter(tagged[asset]))].append(asset)
     rng = np.random.default_rng(0)
     return {o: v if len(v) <= MAX_EXAMPLES else [v[i] for i in rng.choice(len(v), MAX_EXAMPLES, replace=False)]
             for o, v in out.items()}

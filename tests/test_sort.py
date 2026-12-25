@@ -47,6 +47,11 @@ def build_sort_world() -> W:
         for k in kids:
             tag(f"{root}/{k}", root)
     tag("Place/Moon", "Place")  # no photos yet: can be picked, never recommended
+    tag("Place/Abroad", "Place")  # a parent itself: not an option of Place
+    tag("Place/Abroad/Paris", "Place/Abroad")
+    tag("Outer")
+    tag("Outer/Inner", "Outer")
+    tag("Outer/Inner/Leaf", "Outer/Inner")
     tag("Empty")
     tag("Inbox")
     n = 0
@@ -105,7 +110,8 @@ def choose(item, truth) -> dict:
 def test_setup_is_checked(sc, sw):
     assert sc.get("/api/sort").json() == {"configured": False}
     t = sw.tags
-    for tag, cats, why in (("Inbox", ["Empty"], "no tags under it"), ("Inbox", ["Inbox"], "can't be a category"),
+    for tag, cats, why in (("Inbox", ["Empty"], "no tags directly under it"),
+                           ("Inbox", ["Outer"], "no tags directly under it"), ("Inbox", ["Inbox"], "can't be a category"),
                            ("Place", ["Place"], "can't be a category")):
         r = sc.put("/api/sort/setup", json={"tag_id": t[tag], "category_ids": [t[x] for x in cats]})
         assert r.status_code == 422 and why in r.json()["detail"]
@@ -113,7 +119,21 @@ def test_setup_is_checked(sc, sw):
     configure(sc, sw)
     s = sc.get("/api/sort/setup").json()
     assert s["tag_id"] == t["Inbox"] and s["category_ids"] == [t["Place"], t["Subject"]]
-    assert {x["name"] for x in s["tags"] if x["parent"]} == {"Place", "Subject"}
+    opts = {x["name"]: {o["name"] for o in x["options"]} for x in s["tags"] if x["options"]}
+    assert opts == {"Place": {"Beach", "Home", "City", "Forest", "Moon"}, "Place/Abroad": {"Paris"},
+                    "Subject": {"Dog", "Food", "People", "Car"}, "Outer/Inner": {"Leaf"}}
+
+
+def test_nested_parents_are_separate_categories(sc, sw):
+    configure(sc, sw, cats=("Place", "Place/Abroad"))
+    d = sc.get("/api/sort").json()
+    assert [[o["name"] for o in c["options"]] for c in d["categories"]][1] == ["Paris"]
+    it = d["items"][0]
+    paris = sw.tags["Place/Abroad/Paris"]
+    r = sc.post("/api/sort/save", json={"asset_id": it["asset_id"], "choices": choose(it, (paris, None))})
+    assert r.status_code == 409  # Paris isn't directly under Place
+    r = sc.post("/api/sort/save", json={"asset_id": it["asset_id"], "choices": choose(it, (None, paris))})
+    assert r.status_code == 200 and r.json()["queued"] == 1
 
 
 def test_recommendations(sc, sw):
