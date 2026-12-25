@@ -145,6 +145,29 @@ automatic threshold is the score that would have found about 80% of the photos
 already tagged. The two scores aren't on the same scale, so changing strategy in
 the app sets a hand-picked threshold back to auto.
 
+## Sorting new photos
+
+The **Sort** page goes through every photo of yours that has one tag, say
+`Inbox`, and asks for one tag from each category you chose. A category is a
+parent tag: with `Place/Beach` and `Place/Home`, `Place` is the category.
+Choose both in Settings → Sorting.
+
+- **Recommended** tags are already selected, so a photo with good guesses takes
+  one tap. When the app isn't sure it says "pick one" and lists the likeliest
+  tags first. "None" means nothing in that category fits.
+- **How it decides:** it learns from the photos already in the category, and
+  compares its tags with each other. It preselects only at a lead where, tested
+  on photos it hadn't seen, it was right about 85% of the time. A tag needs 3
+  photos to be recommended; any tag can be picked.
+- **No run needed.** These tags don't have to be tracked. Photos are looked at
+  when you open the page, and each batch of 40 learns from the last.
+- **The starting tag is never removed.** A photo leaves the list once every
+  category has a tag or "None", and comes back if you remove that tag in Immich.
+- Dry run applies: choices are queued, not written. Discarding the queue puts
+  those photos back in the list.
+- Only your own photos on the main server are listed. Settings → "Never suggest
+  photos with these tags" doesn't apply here, because you picked the tag to sort.
+
 ## Auth
 
 One shared password, which gives a signed cookie valid for 30 days. On first

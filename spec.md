@@ -594,3 +594,19 @@ fixture embeddings), Playwright smoke test for Review.
   matches (shared files, then model names, then the user's confirmation).
 - Review on a phone (user's request, 2026-12-25): Accept/Reject are two large
   buttons in a bottom dock; Undo appears as a message after each decision.
+
+## Sort: one tag per category (user's request, 2026-12-25)
+- Setting `sort` = {tag_id, category_ids}. Photos carrying tag_id (or a child of
+  it) that the tag owner owns are listed newest first; each needs one tag from
+  below every category tag, or "none fits".
+- Immich is the truth for which tags a photo has. `sort_answer` adds only "none
+  fits" and choices whose write is still queued (dry run), so failed, discarded
+  or later removed tags are asked again.
+- categories.py: ridge classifier per category over tags with 3+ photos (max 300
+  each, balanced), exact leave-one-out scores. Preselects when the lead over the
+  runner-up reaches the point of 85% held-out precision and the photo is at least
+  as typical as the 10th percentile of the tag's own photos.
+- Writes go through Writer as tag_add only. The sorted tag is never removed (the
+  user does that by hand). Undo is the shared 30 s undo, and reverts only what
+  the action added.
+- API: GET/PUT /api/sort/setup, GET /api/sort, POST /api/sort/save, /api/sort/undo.
