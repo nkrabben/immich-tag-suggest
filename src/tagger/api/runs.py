@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
 from ..runner import RunInProgress, counts_by_status
-from ..state import DiscoveredTag, PendingWrite, Run, RunTagStat, TrackedTag, get_setting
+from ..state import DiscoveredTag, PendingWrite, Run, RunTagStat, Server, TrackedTag, get_setting
 from .context import Ctx, get_ctx
 
 router = APIRouter(prefix="/api")
@@ -54,6 +54,10 @@ def status(ctx: Ctx = Depends(get_ctx)) -> dict:
         if get_setting(s, "embeddings_regenerating"):
             banners.append({"kind": "warning", "id": "regenerating",
                             "message": "Immich is regenerating embeddings: scoring is paused until it finishes."})
+        for sv in s.scalars(select(Server).where(Server.enabled).order_by(Server.name)):
+            if sv.last_check and not sv.last_check["ok"]:
+                banners.append({"kind": "warning", "id": f"server:{sv.id}",
+                                "message": f"Server “{sv.name}” isn't being searched. {sv.last_check['message']}"})
         if dry:
             banners.append({"kind": "info", "id": "dry_run",
                             "message": f"Dry run: {queued} change{'s' if queued != 1 else ''} not applied to Immich"})

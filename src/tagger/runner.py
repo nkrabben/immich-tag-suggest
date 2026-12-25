@@ -21,12 +21,14 @@ from sqlalchemy.orm import Session, sessionmaker
 from . import scorer
 from .immich_api import ImmichAPI
 from .immich_db import ImmichDB, Provider, SchemaError
+from .servers import MultiDB, Servers, drop_embedded, split_key
 from .state import (
     Decision,
     DiscoveredTag,
     EmbeddedAsset,
     Run,
     RunTagStat,
+    Server,
     Suggestion,
     TrackedTag,
     get_setting,
@@ -55,6 +57,7 @@ class _Ctx:
     now: datetime
     eligible: dict[str, str]  # asset_id -> owner_id (eligible + embedded)
     excluded: set[str] = field(default_factory=set)  # photos with an excluded tag
+    absent: set[int] = field(default_factory=set)  # enabled servers left out of this run
 
 
 def _hash_vec(v: np.ndarray) -> str:
@@ -68,7 +71,9 @@ class Runner:
         provider: Provider,
         api: ImmichAPI,
         writer: Writer,
+        servers: Servers | None = None,
     ):
+        self.servers = servers or Servers()
         self.sessions = sessions
         self.provider = provider
         self.api = api
@@ -141,7 +146,9 @@ class Runner:
                 remember_owner(s, owner_id)
 
                 with self.provider.db() as db:
-                    set_setting(s, "users", [{"id": u.id, "name": u.name} for u in db.users()])
+                    # Other servers' names are refreshed below, once connected.
+                    set_setting(s, "users", [{"id": u.id, "name": u.name} for u in db.users()]
+                                + [u for u in get_setting(s, "users") or [] if split_key(u["id"])[0] is not None])
                     s.commit()
 
                     # 2. Fingerprint + smart-search job
@@ -161,17 +168,22 @@ class Runner:
                     if regenerating:
                         problems.append("embeddings being regenerated: scoring skipped")
                     else:
-                        # 3. embedded_asset
-                        ctx.eligible = db.eligible_embedded_assets()
-                        self._update_embedded(s, ctx)
-                        # 6. sync decisions
-                        self._sync_decisions(s, db, ctx)
-                        # Excluded tags: drop pending suggestions, skip as candidates.
-                        ctx.excluded = self.excluded_assets(s, db, owner_id)
-                        self.expire_excluded(s, ctx.excluded)
-                        s.commit()
-                        # 7. score
-                        problems += self._score_all(s, db, ctx)
+                        with self.servers.attach(s, db) as (multi, skipped):
+                            problems += skipped
+                            # 3. embedded_asset
+                            ctx.eligible = multi.eligible_embedded_assets()
+                            self._refresh_server_users(s, multi)
+                            ctx.absent = set(s.scalars(select(Server.id).where(Server.enabled))) - set(multi.others)
+                            self._update_embedded(s, ctx)
+                            # 6. sync decisions
+                            self._sync_decisions(s, db, ctx)
+                            # Excluded tags: drop pending suggestions, skip as candidates.
+                            ctx.excluded = self.excluded_assets(s, db, owner_id)
+                            self.expire_excluded(s, ctx.excluded)
+                            s.commit()
+                            # 7. score
+                            problems += self._score_all(s, multi, ctx)
+                            problems += self._note_dropouts(s, multi)
 
                 run.status = "partial" if problems else "success"
                 run.error_text = "\n".join(problems) or None
@@ -276,6 +288,24 @@ class Runner:
         if assets:
             self.writer.request(s, "tag_remove", self.writer.suggested_tag_id(s, tag), assets)
 
+    @staticmethod
+    def _refresh_server_users(s: Session, multi: MultiDB) -> None:
+        fresh = multi.users()
+        if fresh:
+            keep = [u for u in get_setting(s, "users") or [] if split_key(u["id"])[0] not in fresh]
+            set_setting(s, "users", keep + [u for us in fresh.values() for u in us])
+
+    @staticmethod
+    def _note_dropouts(s: Session, multi: MultiDB) -> list[str]:
+        out = []
+        for sid, err in multi.failed.items():
+            drop_embedded(s, sid)  # not (all) scored: try again next run
+            sv = s.get(Server, sid)
+            if sv:
+                sv.last_check = {**(sv.last_check or {}), "ok": False, "message": f"Connection lost during the run: {err}"}
+                out.append(f"server {sv.name}: connection lost during the run: {err}")
+        return out
+
     def _update_embedded(self, s: Session, ctx: _Ctx) -> None:
         known = dict(s.execute(select(EmbeddedAsset.asset_id, EmbeddedAsset.owner_id)).all())
         new = [(a, o) for a, o in ctx.eligible.items() if a not in known]
@@ -286,9 +316,12 @@ class Runner:
             )
         for i in range(0, len(gone), 500):
             s.execute(delete(EmbeddedAsset).where(EmbeddedAsset.asset_id.in_(gone[i : i + 500])))
-        # Pending suggestions whose photo was trashed/hidden/etc. expire.
+        # Pending suggestions whose photo was trashed/hidden/etc. expire. On a server
+        # that's just offline we can't tell, so those stay. (Its embedded_asset rows
+        # do go, see servers.drop_embedded.)
         pend = s.scalars(select(Suggestion).where(Suggestion.status == "pending")).all()
-        self.expire(s, [p for p in pend if p.asset_id not in ctx.eligible])
+        self.expire(s, [p for p in pend if p.asset_id not in ctx.eligible
+                        and split_key(p.asset_id)[0] not in ctx.absent])
         log.info("embedded_asset: +%d new, -%d gone", len(new), len(gone))
 
     def _discover_tags(self, s: Session, db: ImmichDB, owner_id: str) -> None:
@@ -369,7 +402,7 @@ class Runner:
 
     # ---- scoring --------------------------------------------------------------
 
-    def _score_all(self, s: Session, db: ImmichDB, ctx: _Ctx) -> list[str]:
+    def _score_all(self, s: Session, db: MultiDB, ctx: _Ctx) -> list[str]:
         run = ctx.run
         # Chosen tags: the shared steps above always run; scoring is for these only.
         only = ctx.run.tag_ids
@@ -441,7 +474,7 @@ class Runner:
         return problems
 
     def _score_tag(
-        self, s: Session, db: ImmichDB, ctx: _Ctx, tag: TrackedTag, plan: dict,
+        self, s: Session, db: MultiDB, ctx: _Ctx, tag: TrackedTag, plan: dict,
         ids: list[str], mat: np.ndarray, row: dict[str, int], eligible_ids: list[str],
         rng: np.random.Generator, stat: RunTagStat, seen: dict[str, datetime],
     ) -> int:
@@ -512,7 +545,7 @@ class Runner:
         return len(new)
 
     @staticmethod
-    def _vectors(db: ImmichDB, asset_ids: list[str], mat: np.ndarray, row: dict[str, int]) -> np.ndarray:
+    def _vectors(db: MultiDB, asset_ids: list[str], mat: np.ndarray, row: dict[str, int]) -> np.ndarray:
         """Embeddings from the candidate matrix where loaded, else from the DB."""
         have = [row[a] for a in asset_ids if a in row]
         missing = [a for a in asset_ids if a not in row]

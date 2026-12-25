@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import io
+import logging
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import Response
@@ -11,10 +12,12 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from ..runner import counts_by_status, track_tag, untrack_tag
-from ..state import DiscoveredTag, RunTagStat, Suggestion, TrackedTag
+from ..servers import split_key
+from ..state import DiscoveredTag, RunTagStat, Server, Suggestion, TrackedTag
 from .context import Ctx, get_ctx
 from .runs import tag_counts
 
+log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api")
 
 METHODS = ("auto", "centroid", "logreg")
@@ -158,6 +161,25 @@ def immich_tags(q: str = "", ctx: Ctx = Depends(get_ctx)) -> list[dict]:
 
 # ---- export -----------------------------------------------------------------------
 
+def _original_paths(ctx: Ctx, servers: dict[int, Server], keys: list[str]) -> dict[str, str]:
+    by_server: dict[int | None, dict[str, str]] = {}
+    for k in keys:
+        sid, aid = split_key(k)
+        by_server.setdefault(sid, {})[aid] = k
+    out: dict[str, str] = {}
+    for sid, ids in by_server.items():
+        if sid is not None and sid not in servers:
+            continue
+        try:
+            with (ctx.provider if sid is None else ctx.servers.provider(servers[sid])).db() as db:
+                out.update({ids[a]: p for a, p in db.original_paths(list(ids)).items()})
+        except Exception as e:
+            if sid is None:
+                raise
+            log.warning("export: no paths from server %s: %s", servers[sid].name, e)  # rows still export
+    return out
+
+
 @router.get("/tags/{tag_id}/matches.csv")
 def matches_csv(tag_id: int, ctx: Ctx = Depends(get_ctx)) -> Response:
     with ctx.sessions() as s:
@@ -169,14 +191,16 @@ def matches_csv(tag_id: int, ctx: Ctx = Depends(get_ctx)) -> Response:
                               .order_by(Suggestion.decided_at)))
         users = ctx.users(s)
         name = t.name
-    with ctx.provider.db() as db:
-        paths = db.original_paths([r.asset_id for r in rows])
+        servers = {sv.id: sv for sv in s.scalars(select(Server))}
+    paths = _original_paths(ctx, servers, [r.asset_id for r in rows])
     buf = io.StringIO()
     w = csv.writer(buf)
-    w.writerow(["asset_id", "owner_id", "owner_name", "original_path", "score", "decided_at"])
+    w.writerow(["asset_id", "owner_id", "owner_name", "original_path", "score", "decided_at", "server"])
     for r in rows:
-        w.writerow([r.asset_id, r.owner_id, users.get(r.owner_id, ""), paths.get(r.asset_id, ""),
-                    f"{r.score:.4f}", r.decided_at.isoformat() + "Z" if r.decided_at else ""])
+        sid, aid = split_key(r.asset_id)
+        server = "" if sid is None else servers[sid].name if sid in servers else "(removed)"
+        w.writerow([aid, split_key(r.owner_id)[1], users.get(r.owner_id, ""), paths.get(r.asset_id, ""),
+                    f"{r.score:.4f}", r.decided_at.isoformat() + "Z" if r.decided_at else "", server])
     safe = "".join(c if c.isalnum() or c in "-_" else "_" for c in name)
     return Response(buf.getvalue(), media_type="text/csv",
                     headers={"Content-Disposition": f'attachment; filename="{safe}-matches.csv"'})

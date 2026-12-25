@@ -16,7 +16,7 @@ from sqlalchemy import select
 
 from tagger import config
 from tagger.api.context import build
-from tagger.api.review import media_file
+from tagger.api.review import map_media, media_file
 from tagger.app import create_app
 from tagger.state import ActionLog, PendingWrite, Suggestion, TrackedTag
 from tests.mock_immich import MockImmich
@@ -284,7 +284,10 @@ def test_thumbnail_cannot_escape_mount(ac, world, tmp_path):
     cfg = ac.ctx.cfg
     assert media_file(ac.ctx, "/usr/src/app/upload/../../../etc/passwd") is None
     assert media_file(ac.ctx, "/etc/passwd") is None
-    assert media_file(ac.ctx, "/usr/src/app/uploadX/thumbs/a.webp") is None
+    assert map_media("/usr/src/app/upload", cfg.media_path, "/usr/src/app/uploadX/thumbs/a.webp") is None
+    assert media_file(ac.ctx, "/data/thumbs/../../../etc/passwd") is None
+    # With no prefix set, whatever precedes /thumbs/ is Immich's own root.
+    assert media_file(ac.ctx, "/data/thumbs/u/a.webp") == cfg.media_path / "thumbs/u/a.webp"
     # A symlink inside the mount pointing out of it is refused too.
     secret = tmp_path / "secret.txt"
     secret.write_text("nope")

@@ -167,6 +167,34 @@ class RunTagStat(Base):
     error_text: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
+class Server(Base):
+    """Another Immich server whose photos are searched too (read-only). The main
+    server, with the tags, is not in this table: it's Settings → Connection."""
+
+    __tablename__ = "server"
+    # Ids prefix this server's asset ids everywhere (servers.py), so a deleted
+    # server's id must never be handed out again.
+    __table_args__ = {"sqlite_autoincrement": True}
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String, unique=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    db_host: Mapped[str] = mapped_column(String)
+    db_port: Mapped[int] = mapped_column(Integer, default=5432)
+    db_name: Mapped[str] = mapped_column(String, default="immich")
+    db_user: Mapped[str] = mapped_column(String, default="tag_suggester")
+    db_password: Mapped[str] = mapped_column(String, default="")
+    # Optional: "open in Immich" links, and thumbnails through the API when
+    # that server's thumbs folder isn't mounted here.
+    public_url: Mapped[str] = mapped_column(String, default="")
+    immich_url: Mapped[str] = mapped_column(String, default="")
+    api_key: Mapped[str] = mapped_column(String, default="")
+    media_path: Mapped[str] = mapped_column(String, default="")
+    # The user vouches for the CLIP model when it can't be checked.
+    model_confirmed: Mapped[bool] = mapped_column(Boolean, default=False)
+    last_check: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # servers.Check as a dict
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
 class Setting(Base):
     __tablename__ = "setting"
     key: Mapped[str] = mapped_column(String, primary_key=True)
@@ -175,6 +203,9 @@ class Setting(Base):
 
 DEFAULT_SETTINGS: dict[str, Any] = {
     "schedule_cron": "0 3 * * *",
+    "timezone": None,  # None = the container's TZ
+    "connection": {},  # overrides for config.EDITABLE; holds secrets, never in a response
+    "password_hash": None,  # login password set in the app
     # Immich writes tags to XMP sidecars, so /suggested would leak into
     # sidecars and exports. Off unless the user turns it on (spec §3).
     "show_suggested_in_immich": False,
@@ -207,6 +238,8 @@ def make_engine(path: Path | str) -> Engine:
         cur.close()
 
     Base.metadata.create_all(engine)
+    if str(path) != ":memory:":
+        Path(path).chmod(0o600)  # may hold an API key and DB passwords
     return engine
 
 

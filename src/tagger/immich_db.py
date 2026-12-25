@@ -16,6 +16,7 @@ are never read (spec §3 "Tag owner and other users").
 
 from __future__ import annotations
 
+import json
 import logging
 import uuid
 from collections.abc import Iterable, Iterator, Sequence
@@ -47,6 +48,7 @@ TABLE_CANDIDATES = {
     "tag_closure": ["tag_closure", "tags_closure"],
     "smart_search": ["smart_search"],
     "asset_file": ["asset_file", "asset_files"],
+    "system_metadata": ["system_metadata"],
 }
 
 # Logical column → candidate physical names. First match wins.
@@ -58,6 +60,8 @@ COLUMN_CANDIDATES = {
         "file_created_at": ["fileCreatedAt"],
         "deleted_at": ["deletedAt"],
         "original_path": ["originalPath"],
+        "checksum": ["checksum"],
+        "library_id": ["libraryId"],
     },
     "user": {"id": ["id"], "name": ["name"], "email": ["email"], "deleted_at": ["deletedAt"]},
     "tag": {"id": ["id"], "user_id": ["userId"], "value": ["value"], "parent_id": ["parentId"]},
@@ -65,8 +69,12 @@ COLUMN_CANDIDATES = {
     "tag_closure": {"ancestor": ["id_ancestor"], "descendant": ["id_descendant"]},
     "smart_search": {"asset_id": ["assetId"], "embedding": ["embedding"]},
     "asset_file": {"asset_id": ["assetId"], "type": ["type"], "path": ["path"]},
+    "system_metadata": {"key": ["key"], "value": ["value"]},
 }
-OPTIONAL_TABLES = {"tag_closure"}
+OPTIONAL_TABLES = {"tag_closure", "system_metadata"}
+# Only used to check that two servers run the same CLIP model.
+OPTIONAL_COLUMNS = {("asset", "checksum"), ("asset", "library_id"),
+                    ("system_metadata", "key"), ("system_metadata", "value")}
 
 
 @dataclass
@@ -134,6 +142,8 @@ def discover_schema(conn: psycopg.Connection) -> Schema:
         cols[logical] = {}
         for lc, cands in COLUMN_CANDIDATES[logical].items():
             pc = next((c for c in cands if c in have[found]), None)
+            if pc is None and (logical, lc) in OPTIONAL_COLUMNS:
+                continue
             if pc is None:
                 missing.append(f"column {found}.{'/'.join(cands)}")
             else:
@@ -412,6 +422,48 @@ class ImmichDB:
         )
         return dict(self.conn.execute(q, {"ids": [uuid.UUID(i) for i in asset_ids]}).fetchall())
 
+    # ---- comparing servers ----------------------------------------------------
+
+    def checksums(self) -> dict[bytes, str]:
+        """{file checksum: asset_id} for eligible, embedded uploads. External
+        library photos are left out: Immich hashes their path, not the file."""
+        s = self.s
+        if "checksum" not in s.cols["asset"]:
+            return {}
+        own = sql.SQL("")
+        if "library_id" in s.cols["asset"]:
+            own = sql.SQL(" AND {} IS NULL").format(s.c("asset", "library_id", "a"))
+        q = sql.SQL(
+            """SELECT {sum}, {a_id}::text
+                 FROM {asset_user} JOIN {ss} ss ON ss.{ss_asset} = {a_id}
+                WHERE {elig} AND {sum} IS NOT NULL{own}"""
+        ).format(
+            sum=s.c("asset", "checksum", "a"), a_id=s.c("asset", "id", "a"),
+            asset_user=self._asset_join_user(), ss=s.t("smart_search"),
+            ss_asset=sql.Identifier(s.cols["smart_search"]["asset_id"]), elig=self._eligible(), own=own,
+        )
+        with self.conn.cursor() as cur:
+            cur.execute(q)
+            return {bytes(c): a for c, a in cur.fetchall()}
+
+    def clip_model(self) -> str | None:
+        """The CLIP model named in Immich's admin settings. None = not stored
+        there: Immich's default model, or a server set up by config file."""
+        s = self.s
+        if len(s.cols.get("system_metadata", {})) < 2:
+            return None
+        q = sql.SQL("SELECT {} FROM {} WHERE {} = 'system-config'").format(
+            s.c("system_metadata", "value"), s.t("system_metadata"), s.c("system_metadata", "key"))
+        r = self.conn.execute(q).fetchone()
+        v = json.loads(r[0]) if r and isinstance(r[0], str) else r[0] if r else None
+        for k in ("machineLearning", "clip", "modelName"):
+            v = v.get(k) if isinstance(v, dict) else None
+        return v if isinstance(v, str) and v else None
+
+    def embedded_count(self) -> int:
+        r = self.conn.execute(sql.SQL("SELECT count(*) FROM {}").format(self.s.t("smart_search"))).fetchone()
+        return r[0] if r else 0
+
     def original_paths(self, asset_ids: Sequence[str]) -> dict[str, str]:
         if not asset_ids:
             return {}
@@ -437,13 +489,19 @@ class Provider:
     psycopg connections aren't safe to share across threads.
     """
 
-    def __init__(self, conninfo: str, min_size: int = 1, max_size: int = 4):
+    def __init__(self, conninfo: str, min_size: int = 1, max_size: int = 4, timeout: float = 30):
+        self.sizes = (min_size, max_size, timeout)
+        self._configure(conninfo)
+
+    def _configure(self, conninfo: str) -> None:
         from psycopg_pool import ConnectionPool
 
+        self.conninfo = conninfo
         self.pool = ConnectionPool(
             conninfo,
-            min_size=min_size,
-            max_size=max_size,
+            min_size=self.sizes[0],
+            max_size=self.sizes[1],
+            timeout=self.sizes[2],
             kwargs={"autocommit": True},
             configure=register_vector,
             open=False,
@@ -452,21 +510,30 @@ class Provider:
         self.schema_error: str | None = None
         self._opened = False
 
+    def reconnect(self, conninfo: str) -> None:
+        """Switch to another database (Settings → Connection)."""
+        self.close()
+        self._configure(conninfo)
+
     def _open(self) -> None:
         if not self._opened:
             self.pool.open(wait=False)
             self._opened = True
 
     def refresh_schema(self) -> Schema:
-        self._open()
+        # A plain connection, not the pool: a wrong address or password fails at
+        # once with the driver's own message instead of after the pool's timeout.
+        conn = connect(self.conninfo)
         try:
-            with self.pool.connection() as conn:
-                self.schema = discover_schema(conn)
-                self.schema_error = None
-                return self.schema
+            self.schema = discover_schema(conn)
+            self.schema_error = None
+            self._open()
+            return self.schema
         except SchemaError as e:
             self.schema, self.schema_error = None, str(e)
             raise
+        finally:
+            conn.close()
 
     @contextmanager
     def db(self) -> Iterator[ImmichDB]:

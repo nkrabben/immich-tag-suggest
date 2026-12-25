@@ -63,13 +63,19 @@ class ImmichAPI:
         client: httpx.Client | None = None,
         writes_per_second: float = WRITES_PER_SECOND,
         backoff_base: float = 0.5,
+        retries: int = RETRIES,
     ):
-        self.base = base_url.rstrip("/")
         self.client = client or httpx.Client(timeout=30)
-        # Kept off the instance's repr and never returned by any route.
-        self._headers = {"x-api-key": api_key, "Accept": "application/json"}
+        self.retries = retries
+        self.configure(base_url, api_key)
         self.limiter = _RateLimiter(writes_per_second)
         self.backoff_base = backoff_base
+
+    def configure(self, base_url: str, api_key: str) -> None:
+        """Point at another address or key (Settings → Connection)."""
+        self.base = base_url.rstrip("/")
+        # Kept off the instance's repr and never returned by any route.
+        self._headers = {"x-api-key": api_key, "Accept": "application/json"}
 
     def __repr__(self) -> str:
         return f"ImmichAPI({self.base!r})"
@@ -79,7 +85,7 @@ class ImmichAPI:
     def _request(self, method: str, path: str, *, write: bool = False, **kw: Any) -> httpx.Response:
         url = f"{self.base}{path}"
         last: Exception | None = None
-        for attempt in range(RETRIES):
+        for attempt in range(self.retries):
             if write:
                 self.limiter.wait()
             try:
@@ -95,8 +101,9 @@ class ImmichAPI:
                     if r.status_code >= 400:
                         raise ImmichError(f"{method} {path}: HTTP {r.status_code} {r.text[:200]}")
                     return r
-            time.sleep(self.backoff_base * 2**attempt)
-        raise ImmichError(f"{method} {path} failed after {RETRIES} tries: {last}")
+            if attempt + 1 < self.retries:
+                time.sleep(self.backoff_base * 2**attempt)
+        raise ImmichError(f"{method} {path} failed after {self.retries} tries: {last}")
 
     def _get(self, path: str, **kw: Any) -> Any:
         return self._request("GET", path, **kw).json()

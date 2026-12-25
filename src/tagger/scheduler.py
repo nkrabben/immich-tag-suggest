@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
@@ -18,6 +19,16 @@ from .state import TrackedTag, get_setting
 log = logging.getLogger(__name__)
 JOB_ID = "scheduled-run"
 DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+
+
+def zone(name: str | None):
+    """The schedule's timezone; None = the container's TZ."""
+    if not name:
+        return get_localzone()
+    try:
+        return ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError, OSError) as e:
+        raise ValueError(f"unknown timezone: {name}") from e
 
 
 def _weekdays(field: str) -> str:
@@ -110,16 +121,16 @@ class Scheduler:
 
     def start(self) -> None:
         with self.sessions() as s:
-            expr = get_setting(s, "schedule_cron")
+            expr, tz = get_setting(s, "schedule_cron"), get_setting(s, "timezone")
         try:
-            self.reschedule(expr)
+            self.reschedule(expr, tz)
         except ValueError as e:
             log.error("schedule %r not usable, scheduled runs are off: %s", expr, e)
         self.sched.start()
 
-    def reschedule(self, expr: str) -> None:
+    def reschedule(self, expr: str, tz: str | None = None) -> None:
         # coalesce + max_instances=1: a missed or slow run never stacks up.
-        self.sched.add_job(self.fire, trigger(expr), id=JOB_ID, replace_existing=True,
+        self.sched.add_job(self.fire, trigger(expr, zone(tz)), id=JOB_ID, replace_existing=True,
                            coalesce=True, max_instances=1, misfire_grace_time=3600)
 
     def scheduled_tag_ids(self) -> list[int]:

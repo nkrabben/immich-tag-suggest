@@ -17,7 +17,7 @@ router = APIRouter(prefix="/api")
 
 # Settings the UI may see. Internal bookkeeping (fingerprints, owner id,
 # cached user list) stays server-side.
-PUBLIC_SETTINGS = ("schedule_cron", "show_suggested_in_immich", "auto_track_min_photos", "dry_run", "exclude_tags")
+PUBLIC_SETTINGS = ("schedule_cron", "timezone", "show_suggested_in_immich", "auto_track_min_photos", "dry_run", "exclude_tags")
 
 
 @router.get("/pending-writes")
@@ -77,12 +77,13 @@ def get_settings(ctx: Ctx = Depends(get_ctx)) -> dict:
         out["dry_run"] = ctx.writer.dry_run(s)
     c = ctx.cfg
     out["env"] = {"dry_run_forced": c.dry_run_forced, "immich_url": c.immich_url,
-                  "immich_public_url": c.immich_public_url, "api_key_set": bool(c.immich_api_key)}
+                  "immich_public_url": c.public_url, "api_key_set": bool(c.immich_api_key)}
     return out
 
 
 class SettingsIn(BaseModel):
     schedule_cron: str | None = None
+    timezone: str | None = None  # explicit null = the container's TZ
     show_suggested_in_immich: bool | None = None
     auto_track_min_photos: int | None = Field(default=None, ge=1)  # explicit null = off
     dry_run: bool | None = None
@@ -103,12 +104,19 @@ def put_settings(body: SettingsIn, ctx: Ctx = Depends(get_ctx)) -> dict:
             sched.trigger(body.schedule_cron)  # type: ignore[arg-type]
         except ValueError as e:
             raise HTTPException(422, str(e))
+    if "timezone" in sent:
+        try:
+            sched.zone(body.timezone)
+        except ValueError as e:
+            raise HTTPException(422, str(e))
 
     result: dict = {}
     try:
         with ctx.sessions.begin() as s:
             if "schedule_cron" in sent:
                 set_setting(s, "schedule_cron", body.schedule_cron.strip())  # type: ignore[union-attr]
+            if "timezone" in sent:
+                set_setting(s, "timezone", body.timezone or None)
             if "show_suggested_in_immich" in sent:
                 set_setting(s, "show_suggested_in_immich", body.show_suggested_in_immich)
             if "auto_track_min_photos" in sent:
@@ -117,7 +125,7 @@ def put_settings(body: SettingsIn, ctx: Ctx = Depends(get_ctx)) -> dict:
                 result["expired"] = _set_excluded(ctx, s, body.exclude_tag_ids or [])
             if "dry_run" in sent:
                 if body.dry_run is False and ctx.cfg.dry_run_forced:
-                    raise HTTPException(409, "Dry run is forced on by the DRY_RUN environment variable")
+                    raise HTTPException(409, "Dry run is forced on by DRY_RUN=true in .env")
                 was = ctx.writer.dry_run(s)
                 set_setting(s, "dry_run", body.dry_run)
                 s.flush()  # writer.dry_run() and apply_queue() read it back
@@ -131,8 +139,9 @@ def put_settings(body: SettingsIn, ctx: Ctx = Depends(get_ctx)) -> dict:
                         result["discarded"] = ctx.writer.discard_queue(s)
     except SafetyError as e:
         raise HTTPException(409, str(e))
-    if "schedule_cron" in sent:
-        ctx.scheduler.reschedule(body.schedule_cron.strip())  # type: ignore[union-attr]
+    if sent & {"schedule_cron", "timezone"}:
+        with ctx.sessions() as s:
+            ctx.scheduler.reschedule(get_setting(s, "schedule_cron"), get_setting(s, "timezone"))
     return {**get_settings(ctx), **result}
 
 
@@ -155,9 +164,11 @@ def _set_excluded(ctx: Ctx, s, ids: list[str]) -> int:
 
 
 @router.get("/settings/cron-preview")
-def cron_preview(expr: str) -> dict:
+def cron_preview(expr: str, ctx: Ctx = Depends(get_ctx)) -> dict:
+    with ctx.sessions() as s:
+        tz = get_setting(s, "timezone")
     try:
-        nxt = sched.next_times(expr)
+        nxt = sched.next_times(expr, tz=sched.zone(tz))
     except ValueError as e:
         return {"valid": False, "error": str(e), "description": None, "next": []}
     return {"valid": True, "error": None, "description": sched.describe(expr), "next": [t.isoformat() for t in nxt]}

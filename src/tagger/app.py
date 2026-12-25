@@ -7,15 +7,18 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 import httpx
-from fastapi import Depends, FastAPI
-from fastapi.responses import FileResponse
+import psycopg
+from fastapi import Depends, FastAPI, Request
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from itsdangerous import TimestampSigner
 
 from . import config
-from .api import admin, auth, review, runs, tags
+from .api import admin, auth, connection, review, runs, servers, tags
 from .api.context import Ctx, build
+from .immich_api import ImmichError
 from .immich_db import SchemaError
+from .servers import short
 
 log = logging.getLogger(__name__)
 
@@ -35,16 +38,28 @@ def create_app(cfg: config.Config | None = None, ctx: Ctx | None = None,
             log.error("%s", e)  # shown as a banner; the app still starts
         except Exception as e:  # DB down at startup: retry at the first run/request
             log.error("Immich DB not reachable at startup: %s", e)
+        if auth.mode(ctx) == "unconfigured":
+            log.warning("No login configured. Open the app and choose a password; setup code: %s", ctx.setup_code)
         ctx.scheduler.start()
         yield
         ctx.scheduler.shutdown()
         ctx.provider.close()
+        ctx.servers.close()
 
     app = FastAPI(title="Immich Tag Suggester", lifespan=lifespan, docs_url=None, redoc_url=None,
                   dependencies=[Depends(auth.require_auth)])
+    # Normal on a first start, before the connection is set up: say what to do.
+    @app.exception_handler(psycopg.OperationalError)
+    def db_down(_: Request, e: psycopg.OperationalError):
+        return JSONResponse({"detail": f"Can't reach Immich's database (Settings → Connection): {short(e)}"}, 503)
+
+    @app.exception_handler(ImmichError)
+    def immich_down(_: Request, e: ImmichError):
+        return JSONResponse({"detail": f"Can't use the Immich API (Settings → Connection): {short(e)}"}, 502)
+
     app.state.ctx = ctx
     app.state.signer = TimestampSigner(auth.load_secret(cfg.data_dir))
-    for r in (auth.router, runs.router, tags.router, review.router, admin.router):
+    for r in (auth.router, runs.router, tags.router, review.router, admin.router, connection.router, servers.router):
         app.include_router(r)
 
     if web_dir and (web_dir / "index.html").exists():

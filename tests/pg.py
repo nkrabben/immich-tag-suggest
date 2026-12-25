@@ -101,6 +101,7 @@ CREATE TABLE "user" (id uuid PRIMARY KEY, name varchar NOT NULL, email varchar N
 CREATE TABLE asset (id uuid PRIMARY KEY, "ownerId" uuid NOT NULL REFERENCES "user"(id),
                     "createdAt" timestamptz NOT NULL, "fileCreatedAt" timestamptz NOT NULL,
                     "deletedAt" timestamptz, "originalPath" text NOT NULL,
+                    checksum bytea, "libraryId" uuid,
                     visibility asset_visibility_enum NOT NULL DEFAULT 'timeline');
 CREATE TABLE tag (id uuid PRIMARY KEY, "userId" uuid NOT NULL REFERENCES "user"(id),
                   value varchar NOT NULL, "parentId" uuid REFERENCES tag(id));
@@ -110,6 +111,7 @@ CREATE TABLE tag_closure (id_ancestor uuid NOT NULL, id_descendant uuid NOT NULL
 CREATE TABLE smart_search ("assetId" uuid PRIMARY KEY REFERENCES asset(id), embedding vector({dim}) NOT NULL);
 CREATE TABLE asset_file (id uuid PRIMARY KEY, "assetId" uuid NOT NULL REFERENCES asset(id),
                          type varchar NOT NULL, path text NOT NULL);
+CREATE TABLE system_metadata (key varchar PRIMARY KEY, value jsonb NOT NULL);
 """
 
 LEGACY_DDL = """

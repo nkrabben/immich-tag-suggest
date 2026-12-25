@@ -6,15 +6,17 @@ import logging
 import mimetypes
 from pathlib import Path
 
+import psycopg
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import and_, func, or_, select
 
 from .. import review
-from ..immich_api import ImmichError
-from ..immich_db import is_valid_uuid
-from ..state import Suggestion, TrackedTag
+from ..immich_api import ImmichAPI, ImmichError
+from ..immich_db import Provider, SchemaError, is_valid_uuid
+from ..servers import split_key
+from ..state import Server, Suggestion, TrackedTag
 from ..writes import SafetyError
 from .context import Ctx, get_ctx
 
@@ -75,21 +77,37 @@ def suggestions(tag_id: int, status: str = "pending", owner: str = "all", cursor
         owners = [o for (o,) in s.execute(select(Suggestion.owner_id).where(
             Suggestion.tracked_tag_id == tag_id).distinct())]
 
-        base = ctx.cfg.immich_public_url
+        servers = {sv.id: sv for sv in s.scalars(select(Server))}
+
+        def server_name(key: str) -> str | None:
+            sid = split_key(key)[0]
+            return None if sid is None else servers[sid].name if sid in servers else "removed server"
+
+        def immich_url(r: Suggestion) -> str | None:
+            sid, aid = split_key(r.asset_id)
+            if sid is None:
+                # Other users' photos won't open for the tag owner (spec §3).
+                return f"{ctx.cfg.public_url}/photos/{aid}" if r.writable else None
+            url = servers[sid].public_url if sid in servers else ""
+            return f"{url}/photos/{aid}" if url else None
+
+        def owner_name(o: str) -> str:
+            name, server = users.get(o, "Unknown user"), server_name(o)
+            return f"{name} · {server}" if server else name
+
         return {
             "tag": {"id": tag.id, "name": tag.name},
             "items": [{
                 "id": r.id, "asset_id": r.asset_id, "owner_id": r.owner_id,
-                "owner_name": users.get(r.owner_id, "Unknown user"), "writable": r.writable,
+                "owner_name": owner_name(r.owner_id), "server": server_name(r.asset_id), "writable": r.writable,
                 "score": r.score, "status": r.status,
                 "thumb": f"/api/thumb/{r.asset_id}",
-                # Other users' photos won't open for the tag owner (spec §3).
-                "immich_url": f"{base}/photos/{r.asset_id}" if r.writable else None,
+                "immich_url": immich_url(r),
             } for r in rows],
             "next": f"{rows[-1].score!r}:{rows[-1].id}" if more else None,
             "counts": {k: counts.get(k, 0) for k in STATUSES},
-            "owners": [{"id": o, "name": users.get(o, "Unknown user"), "mine": o == me}
-                       for o in sorted(owners, key=lambda o: (o != me, users.get(o, "")))],
+            "owners": [{"id": o, "name": owner_name(o), "mine": o == me}
+                       for o in sorted(owners, key=lambda o: (o != me, server_name(o) or "", owner_name(o)))],
         }
 
 
@@ -125,45 +143,87 @@ def undo(ctx: Ctx = Depends(get_ctx)) -> dict:
 
 # ---- thumbnails -------------------------------------------------------------------
 
-def media_file(ctx: Ctx, db_path: str) -> Path | None:
-    """Map a DB path to a file under the read-only media mount, or None if it
-    would land outside it (prefix mismatch, '..', symlinks out)."""
-    prefix = ctx.cfg.media_prefix + "/"
-    if not db_path.startswith(prefix):
-        # Usual cause: the prefix doesn't match this Immich's layout. Say what to set.
-        head, sep, _ = db_path.partition("/thumbs/")
-        hint = f"; set IMMICH_MEDIA_PREFIX={head}" if sep else ""
-        log.warning("thumbnail path outside IMMICH_MEDIA_PREFIX=%s: %s%s",
-                    ctx.cfg.media_prefix, db_path, hint)
-        return None
-    root = ctx.cfg.media_path.resolve()
-    p = (root / db_path[len(prefix):]).resolve()
+def map_media(prefix: str, media_path: Path, db_path: str) -> Path | None:
+    """Map a DB path to a file under a read-only media mount, or None if it
+    would land outside it (prefix mismatch, '..', symlinks out). Without a
+    prefix, everything before /thumbs/ is taken as Immich's own root."""
+    if prefix and db_path.startswith(prefix + "/"):
+        rel = db_path[len(prefix) + 1:]
+    else:
+        head, sep, tail = db_path.partition("/thumbs/")
+        if prefix or not sep:
+            # Usual cause: the prefix doesn't match this Immich's layout. Say what to set.
+            hint = f"; set the media prefix to {head} or leave it empty" if sep else ""
+            log.warning("thumbnail path outside media prefix %r: %s%s", prefix, db_path, hint)
+            return None
+        rel = "thumbs/" + tail
+    root = media_path.resolve()
+    p = (root / rel).resolve()
     return p if p.is_relative_to(root) else None
 
 
-@router.get("/thumb/{asset_id}")
-def thumb(asset_id: str, size: str = "thumbnail", ctx: Ctx = Depends(get_ctx)) -> Response:
+def media_file(ctx: Ctx, db_path: str) -> Path | None:
+    return map_media(ctx.cfg.media_prefix, ctx.cfg.media_path, db_path)
+
+
+CACHE = {"Cache-Control": "private, max-age=86400"}
+
+
+@router.get("/thumb/{asset_key}")
+def thumb(asset_key: str, size: str = "thumbnail", ctx: Ctx = Depends(get_ctx)) -> Response:
+    sid, asset_id = split_key(asset_key)
     if not is_valid_uuid(asset_id) or size not in SIZES:
         raise HTTPException(404, "not found")
-    with ctx.provider.db() as db:
-        eligible, owner = db.asset_is_eligible(asset_id)
-        if not eligible:  # hidden, trashed, deleted user, or unknown
-            raise HTTPException(404, "not found")
-        db_path = db.asset_file_path(asset_id, size)
-    cache = {"Cache-Control": "private, max-age=86400"}
+    if sid is not None:
+        return _server_thumb(ctx, sid, asset_id, size)
+    owner, db_path = _thumb_row(ctx.provider, asset_id, size)
     if db_path:
         f = media_file(ctx, db_path)
         if f is None:
             raise HTTPException(403, "file is outside the media mount")
         if f.is_file():
-            return FileResponse(f, headers=cache)
+            return FileResponse(f, headers=CACHE)
     # File missing on disk: the API can stand in, but only for the owner's photos.
     with ctx.sessions() as s:
         me = ctx.tag_owner(s)
     if owner != me:
         raise HTTPException(404, "thumbnail file missing")
+    return _api_thumb(ctx.api, asset_id, size)
+
+
+def _thumb_row(provider: Provider, asset_id: str, size: str) -> tuple[str | None, str | None]:
+    with provider.db() as db:
+        eligible, owner = db.asset_is_eligible(asset_id)
+        if not eligible:  # hidden, trashed, deleted user, or unknown
+            raise HTTPException(404, "not found")
+        return owner, db.asset_file_path(asset_id, size)
+
+
+def _api_thumb(api: ImmichAPI, asset_id: str, size: str) -> Response:
     try:
-        data, ctype = ctx.api.thumbnail(asset_id, size)
+        data, ctype = api.thumbnail(asset_id, size)
     except ImmichError:
         raise HTTPException(404, "thumbnail unavailable")
-    return Response(data, media_type=ctype, headers=cache)
+    return Response(data, media_type=ctype, headers=CACHE)
+
+
+def _server_thumb(ctx: Ctx, sid: int, asset_id: str, size: str) -> Response:
+    """Another server's photo: its mounted thumbs folder if there is one, else
+    its API (which only shows photos the key's user can see)."""
+    with ctx.sessions() as s:
+        sv = s.get(Server, sid)
+    if sv is None:
+        raise HTTPException(404, "not found")
+    try:
+        _, db_path = _thumb_row(ctx.servers.provider(sv), asset_id, size)
+    except (psycopg.Error, SchemaError) as e:
+        log.warning("thumbnail from server %s: %s", sv.name, e)
+        raise HTTPException(404, "server not reachable")
+    if db_path and sv.media_path:
+        f = map_media("", Path(sv.media_path), db_path)
+        if f and f.is_file():
+            return FileResponse(f, headers=CACHE)
+    api = ctx.servers.api(sv)
+    if api is None:
+        raise HTTPException(404, "no thumbnail source for this server")
+    return _api_thumb(api, asset_id, size)
