@@ -128,6 +128,14 @@ def test_coverage_leads_to_sorting(server, page, world):  # noqa: F811
     page.get_by_text("78% of photos").first.wait_for()  # 240 of 306
     if SHOTS:
         page.screenshot(path=str(SHOTS / "cover-tags.png"))
+    page.get_by_role("button", name="Empty 7").click()
+    link = page.get_by_role("link", name="Open Place/Moon in Immich")
+    assert link.get_attribute("href").endswith("/tags?path=Place%2FMoon")
+    assert page.get_by_role("listitem").count() == 7
+    assert page.evaluate("document.documentElement.scrollWidth") <= 390
+    if SHOTS:
+        page.screenshot(path=str(SHOTS / "empty.png"))
+    page.get_by_role("button", name="All", exact=True).click()
     page.get_by_role("link", name="Place", exact=False).first.click()
     gaps = page.get_by_test_id("gaps")
     gaps.wait_for()

@@ -9,7 +9,7 @@
   let loaded = $state(false);
   let err = $state('');
   let q = $state('');
-  let view = $state<'all' | 'tracked'>('all');
+  let view = $state<'all' | 'tracked' | 'empty'>('all');
   let open = $state(new Set<string>());
   // Loaded after the tree: counting takes a moment on a big library.
   let cover = $state<{ total: number; covered: Record<string, number> } | null>(null);
@@ -17,13 +17,15 @@
 
   type Row = TreeTag & { depth: number; kids: number };
   const tracked = $derived(tree.filter((t) => t.tracked));
+  const empty = $derived(tree.filter((t) => t.unused));
+  const emptyInside = (id: string) => empty.filter((t) => t.parent_id === id).length;
   const rows = $derived.by((): Row[] => {
     const kids: Record<string, TreeTag[]> = {};
     for (const t of tree) (kids[t.parent_id ?? ''] ??= []).push(t);
     const flat = (ts: TreeTag[]) => ts.map((t) => ({ ...t, short: t.name, depth: 0, kids: 0 }));
     const want = q.trim().toLowerCase();
-    if (want) return flat((view === 'tracked' ? tracked : tree).filter((t) => t.name.toLowerCase().includes(want)));
-    if (view === 'tracked') return flat(tracked);
+    if (want) return flat((view === 'tracked' ? tracked : view === 'empty' ? empty : tree).filter((t) => t.name.toLowerCase().includes(want)));
+    if (view !== 'all') return flat(view === 'tracked' ? tracked : empty);
     const out: Row[] = [];
     const add = (t: TreeTag, depth: number) => {
       out.push({ ...t, depth, kids: kids[t.id]?.length ?? 0 });
@@ -71,12 +73,17 @@
   <div class="seg" role="group" aria-label="Show">
     <button class={{ on: view === 'all' }} aria-pressed={view === 'all'} onclick={() => (view = 'all')}>All</button>
     <button class={{ on: view === 'tracked' }} aria-pressed={view === 'tracked'} onclick={() => (view = 'tracked')}>Tracked {tracked.length}</button>
+    <button class={{ on: view === 'empty' }} aria-pressed={view === 'empty'} onclick={() => (view = 'empty')}>Empty {empty.length}</button>
   </div>
 </div>
 
 {#if err}<p class="err">{err}</p>
 {:else if !loaded}<p class="muted">Loading…</p>
 {:else}
+  {#if view === 'empty' && empty.length}
+    <p class="muted small">Not on any photo, not even in the trash, and neither is any tag inside them. This app doesn't delete tags:
+      open one in Immich to delete it there.</p>
+  {/if}
   <ul class="card tree">
     {#each rows as t (t.id)}
       <li style="--d: {t.depth}">
@@ -86,13 +93,15 @@
         <a href="/tags/{t.id}">
           <span class="name">{t.short}</span>
           <span class="muted small">
-            {t.photo_count.toLocaleString()} photo{t.photo_count === 1 ? '' : 's'}{t.kids ? ` · ${t.kids} tag${t.kids === 1 ? '' : 's'} inside` : ''}
+            {#if view === 'empty'}{[emptyInside(t.id) ? `${emptyInside(t.id)} empty inside, deleted with it` : '', t.in_sorting ? 'used in Sorting' : '',
+              t.tracked ? 'tracked' : ''].filter(Boolean).join(' · ')}{:else}{t.photo_count.toLocaleString()} photo{t.photo_count === 1 ? '' : 's'}{/if}{t.kids ? ` · ${t.kids} tag${t.kids === 1 ? '' : 's'} inside` : ''}
           </span>
-          {#if pct(t.id) !== null}
+          {#if view !== 'empty' && pct(t.id) !== null}
             <span class="cover" title="Photos with a tag directly in {t.name}, or marked None"><span class="bar"><span style="width: {pct(t.id)}%"></span></span> {pct(t.id)}% of photos</span>
           {/if}
         </a>
-        {#if t.tracked}
+        {#if view === 'empty'}<a class="pill" href={t.immich_url} target="_blank" rel="noopener" aria-label="Open {t.name} in Immich">Immich ↗</a>
+        {:else if t.tracked}
           {#if t.tracked.pending}<a class="pill todo" href="/review?tag={t.tracked.id}">{t.tracked.pending} to review</a>
           {:else}<span class="pill">{t.tracked.enabled ? 'tracked' : 'off'}</span>{/if}
         {:else if t.photo_count}
@@ -100,7 +109,7 @@
             onclick={() => act(() => api.post('/api/tags', { immich_tag_id: t.id }), `Tracking ${t.name}`)}>Track</button>
         {/if}
       </li>
-    {:else}<li class="muted none">{q ? 'No tag matches' : view === 'tracked' ? 'No tracked tags yet. Tap Track next to a tag to look for more photos like it.' : 'No tags in Immich yet'}</li>{/each}
+    {:else}<li class="muted none">{q ? 'No tag matches' : view === 'empty' ? 'No empty tags' : view === 'tracked' ? 'No tracked tags yet. Tap Track next to a tag to look for more photos like it.' : 'No tags in Immich yet'}</li>{/each}
   </ul>
 {/if}
 
@@ -131,6 +140,8 @@
   .bar span { display: block; height: 100%; background: var(--primary); }
   .fold { width: 36px; height: 44px; flex: none; padding: 0; border: none; background: none; color: var(--muted); }
   .track { color: var(--primary); border: none; background: none; padding: .5rem; }
+  .seg > button { padding: .4rem .8rem; }
+  li > a.pill { padding: .35rem .7rem; text-decoration: none; }
   .todo { background: var(--primary); color: var(--primary-fg); text-decoration: none; padding: .3rem .7rem; }
   .none { padding: 1.5rem; }
 </style>

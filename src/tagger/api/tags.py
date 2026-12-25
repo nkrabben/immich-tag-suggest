@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import io
 import logging
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import Response
@@ -13,7 +14,8 @@ from sqlalchemy import select
 
 from ..runner import counts_by_status, track_tag, untrack_tag
 from ..servers import split_key
-from ..state import DiscoveredTag, RunTagStat, Server, Suggestion, TrackedTag
+from ..state import DiscoveredTag, PendingWrite, RunTagStat, Server, Suggestion, TrackedTag, get_setting
+from ..writes import split_new_tag
 from .context import Ctx, get_ctx
 from .runs import tag_counts
 
@@ -66,16 +68,27 @@ def tree(ctx: Ctx = Depends(get_ctx)) -> list[dict]:
         tracked = {t.immich_tag_id: tag_json(t, counts, _last_stat(s, t.id))
                    for t in s.scalars(select(TrackedTag).where(TrackedTag.status == "active"))}
         found = dict(s.execute(select(DiscoveredTag.immich_tag_id, DiscoveredTag.status)).all())
+        sort = get_setting(s, "sort") or {}
+        # About to be put on a photo, or to get a new tag inside.
+        queued = {new[0] if (new := split_new_tag(t)) else t for t in s.scalars(
+            select(PendingWrite.immich_tag_id).where(PendingWrite.status == "queued", PendingWrite.kind == "tag_add"))}
     with ctx.provider.db() as db:
         tags = db.owner_tags(owner)
+        unused = db.unused_tags(owner)
     live = {t.id: t for t in tags}
+    for q in queued:
+        while q in live:
+            unused.discard(q)
+            q = live[q].parent_id
+    sorting = {sort.get("tag_id"), *sort.get("category_ids", [])}
 
     def short(t) -> str:
         return t.value.removeprefix(live[t.parent_id].value + "/") if t.parent_id in live else t.value
 
     return [{"id": t.id, "name": t.value, "short": short(t), "parent_id": t.parent_id if t.parent_id in live else None,
              "photo_count": t.photo_count, "tracked": tracked.get(t.id),
-             "discovered": found.get(t.id)} for t in tags]
+             "discovered": found.get(t.id), "unused": t.id in unused, "in_sorting": t.id in sorting,
+             "immich_url": f"{ctx.cfg.public_url}/tags?path={quote(t.value, safe='')}"} for t in tags]
 
 
 class Track(BaseModel):

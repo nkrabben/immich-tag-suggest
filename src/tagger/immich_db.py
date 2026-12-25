@@ -248,6 +248,29 @@ class ImmichDB:
         rows = self.conn.execute(q, {"owner": owner_id, "suffix": "%" + SUGGESTED_SUFFIX}).fetchall()
         return [ImmichTag(*r) for r in rows]
 
+    def unused_tags(self, owner_id: str) -> set[str]:
+        """The owner's tags that are on no photo at all, and have none inside
+        that are. Unlike photo_count this looks at everything: trashed and hidden
+        photos, and */suggested tags. Deleting a tag in Immich deletes the ones inside."""
+        s = self.s
+        q = sql.SQL(
+            """SELECT t.{tid}::text, t.{par}::text, EXISTS (SELECT 1 FROM {ta} ta WHERE ta.{ta_tag} = t.{tid})
+                 FROM {tag} t WHERE t.{uid} = %(owner)s"""
+        ).format(
+            tid=sql.Identifier(s.cols["tag"]["id"]), par=sql.Identifier(s.cols["tag"]["parent_id"]),
+            uid=sql.Identifier(s.cols["tag"]["user_id"]), tag=s.t("tag"), ta=s.t("tag_asset"),
+            ta_tag=sql.Identifier(s.cols["tag_asset"]["tag_id"]),
+        )
+        rows = self.conn.execute(q, {"owner": owner_id}).fetchall()
+        parent = {t: p for t, p, _ in rows}
+        used: set[str] = set()
+        for t, _, on_photo in rows:
+            cur: str | None = t if on_photo else None
+            while cur in parent and cur not in used:
+                used.add(cur)
+                cur = parent[cur]
+        return parent.keys() - used
+
     def tag_asset_ids(self, owner_id: str, tag_id: str, include_descendants: bool) -> set[str]:
         """Eligible assets (any owner) carrying the tag owner's tag, or any of
         its descendants. Tags named */suggested are never followed."""

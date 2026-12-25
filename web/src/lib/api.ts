@@ -61,6 +61,8 @@ export interface Tag extends TagCounts {
 export interface TreeTag {
   id: string; name: string; short: string; parent_id: string | null; photo_count: number;
   tracked: Tag | null; discovered: 'new' | 'tracked' | 'ignored' | null;
+  unused: boolean; // on no photo at all, and nor is any tag inside it
+  in_sorting: boolean; immich_url: string;
 }
 export interface Item {
   id: number; asset_id: string; owner_id: string; owner_name: string; writable: boolean; score: number;

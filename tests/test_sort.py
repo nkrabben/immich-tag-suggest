@@ -389,6 +389,30 @@ def test_change_never_loses_the_old_tag(sc, sw, mislabelled):
     assert sc.mock.tag_assets == {city: {a}, beach: set()}
 
 
+def test_empty_tags(sc, sw, pg):
+    empty = lambda: {t["name"] for t in sc.get("/api/tags/tree").json() if t["unused"]}  # noqa: E731
+    outer = {"Outer", "Outer/Inner", "Outer/Inner/Leaf"}
+    assert empty() == {"Place/Moon", "Place/Abroad", "Place/Abroad/Paris", "Empty", *outer}
+    # A trashed photo still has its tag, so neither that tag nor its parents are empty.
+    a = next(iter(sw.truth))
+    leaf = sw.tags["Outer/Inner/Leaf"]
+    with pg.connect("sortworld") as c:
+        c.execute("INSERT INTO tag_asset VALUES (%s, %s)", (a, leaf))
+        c.execute('UPDATE asset SET "deletedAt" = now() WHERE id = %s', (a,))
+        try:
+            t = next(t for t in sc.get("/api/tags/tree").json() if t["id"] == leaf)
+            assert t["photo_count"] == 0 and not t["unused"] and not outer & empty()
+        finally:
+            c.execute('DELETE FROM tag_asset WHERE "tagsId" = %s', (leaf,))
+            c.execute('UPDATE asset SET "deletedAt" = NULL WHERE id = %s', (a,))
+    # Nor is one that's waiting in the queue to be used.
+    configure(sc, sw, cats=("Place",))
+    it = sc.get("/api/sort").json()["items"][0]
+    sc.post("/api/sort/save", json={"asset_ids": [aid(it)], "choices": choose(it, (sw.tags["Place/Moon"],))})
+    assert "Place/Moon" not in empty()
+    assert sc.mock.writes == []
+
+
 def test_train_edge_cases():
     rng = np.random.default_rng(0)
     v = lambda c, n: categories.l2_normalize(c + 0.3 * rng.normal(size=(n, 16)))  # noqa: E731

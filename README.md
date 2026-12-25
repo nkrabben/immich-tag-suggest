@@ -191,6 +191,13 @@ Tags shows, for each category, the share of your photos that have one of its
 tags or were marked "None". A category's page lists the gaps by year; tap one
 to sort just those photos.
 
+### Empty tags
+
+Tags → **Empty** lists tags you could delete: on no photo at all, trashed and
+hidden ones included, with no tag inside them in use and nothing queued for them.
+A tag can show "0 photos" and not be listed, if its photos are in the trash. The
+app never deletes tags; each row opens the tag in Immich.
+
 ### Mistakes
 
 Compares each tagged photo with the rest of its category, using a model that
