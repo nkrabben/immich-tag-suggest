@@ -12,6 +12,7 @@ from ..writes import SafetyError
 from .context import Ctx, get_ctx
 
 router = APIRouter(prefix="/api/sort")
+coverage_router = APIRouter(prefix="/api/coverage")
 
 
 class Setup(BaseModel):
@@ -59,20 +60,22 @@ def put_setup(body: Setup, ctx: Ctx = Depends(get_ctx)) -> dict:
 
 
 @router.get("")
-def photos(cursor: str | None = None, limit: int = 40, ctx: Ctx = Depends(get_ctx)) -> dict:
+def photos(cursor: str | None = None, limit: int = 40, category: str | None = None, year: str | None = None,
+           ctx: Ctx = Depends(get_ctx)) -> dict:
     """The next photos to sort, newest first, with recommendations learned from
-    the library as it is now. Near-identical shots come as one item."""
+    the library as it is now. Near-identical shots come as one item.
+    category (and year): go through that category's gaps, not the setup's tag."""
     limit = max(1, min(limit, 100))
     with ctx.sessions.begin() as s, ctx.provider.db() as db:
         owner = ctx.tag_owner(s)
         try:
-            found = categories.setup(s, db, owner)
+            sc = categories.scope(s, db, owner, category, year)
         except SortError as e:
             raise HTTPException(409, str(e))
-        if found is None:
+        if sc is None:
             return {"configured": False}
-        source, cats = found
-        lib = categories.library(s, db, owner, source, cats)
+        cats = sc.cats
+        lib = categories.library(s, db, owner, sc.photos, cats)
         rest = lib.photos
         if cursor:
             taken, _, asset = cursor.partition("|")
@@ -86,7 +89,7 @@ def photos(cursor: str | None = None, limit: int = 40, ctx: Ctx = Depends(get_ct
                            **rec[c.id]} for c in cats}
 
         return {
-            "configured": True, "tag": source.value, "total": lib.total, "left": len(lib.photos),
+            "configured": True, "tag": sc.title, "total": lib.total, "left": len(lib.photos),
             "categories": [{"id": c.id, "name": c.name, "options": [
                 # "Place/Beach" reads as "Beach" under the heading "Place".
                 {"id": o.id, "name": o.value.removeprefix(c.name + "/"), "photo_count": o.photo_count}
@@ -106,19 +109,20 @@ def left(ctx: Ctx = Depends(get_ctx)) -> dict:
     with ctx.sessions.begin() as s, ctx.provider.db() as db:
         owner = ctx.tag_owner(s)
         try:
-            found = categories.setup(s, db, owner)
+            sc = categories.scope(s, db, owner)
         except SortError as e:
             return {"configured": True, "tag": None, "left": 0, "problem": str(e)}
-        if found is None:
+        if sc is None:
             return {"configured": False}
-        return {"configured": True, "tag": found[0].value, "problem": None,
-                "left": len(categories.library(s, db, owner, *found).photos)}
+        return {"configured": True, "tag": sc.title, "problem": None,
+                "left": len(categories.library(s, db, owner, sc.photos, sc.cats).photos)}
 
 
 class Save(BaseModel):
     asset_ids: list[str] = Field(min_length=1, max_length=categories.GROUP_MAX)
     choices: dict[str, str | None] = {}  # category -> tag, null = none fits
     new_tags: dict[str, str] = {}  # category -> name of a tag to create there
+    category: str | None = None  # set when going through one category's gaps
 
 
 @router.post("/save")
@@ -127,12 +131,11 @@ def save(body: Save, ctx: Ctx = Depends(get_ctx)) -> dict:
         with ctx.sessions.begin() as s:
             with ctx.provider.db() as db:
                 owner = ctx.tag_owner(s)
-                found = categories.setup(s, db, owner)
-                if found is None:
+                sc = categories.scope(s, db, owner, body.category)
+                if sc is None:
                     raise SortError("Sorting isn't set up")
-                lib = categories.library(s, db, owner, *found)
-                tags = {t.id: t for t in db.owner_tags(owner)}
-            return categories.save(s, ctx.writer, tags, found[1], lib, body.asset_ids, body.choices, body.new_tags)
+                lib = categories.library(s, db, owner, sc.photos, sc.cats)
+            return categories.save(s, ctx.writer, sc.tags, sc.cats, lib, body.asset_ids, body.choices, body.new_tags)
     except (SortError, SafetyError) as e:
         raise HTTPException(409, str(e))
 
@@ -148,3 +151,21 @@ def undo(body: Undo, ctx: Ctx = Depends(get_ctx)) -> dict:
             return review.undo(s, ctx.writer, body.action_id)
     except (review.UndoUnavailable, SafetyError) as e:
         raise HTTPException(409, str(e))
+
+
+# ---- coverage -----------------------------------------------------------------
+
+
+@coverage_router.get("")
+def coverage(ctx: Ctx = Depends(get_ctx)) -> dict:
+    with ctx.sessions.begin() as s, ctx.provider.db() as db:
+        return categories.coverage(s, db, ctx.tag_owner(s))
+
+
+@coverage_router.get("/{category}")
+def coverage_years(category: str, ctx: Ctx = Depends(get_ctx)) -> dict:
+    with ctx.sessions.begin() as s, ctx.provider.db() as db:
+        try:
+            return categories.coverage_by_year(s, db, ctx.tag_owner(s), category)
+        except SortError as e:
+            raise HTTPException(404, str(e))

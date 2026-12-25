@@ -11,6 +11,9 @@
   let q = $state('');
   let view = $state<'all' | 'tracked'>('all');
   let open = $state(new Set<string>());
+  // Loaded after the tree: counting takes a moment on a big library.
+  let cover = $state<{ total: number; covered: Record<string, number> } | null>(null);
+  const pct = (id: string) => (cover?.total && cover.covered[id] !== undefined ? Math.floor((100 * cover.covered[id]) / cover.total) : null);
 
   type Row = TreeTag & { depth: number; kids: number };
   const tracked = $derived(tree.filter((t) => t.tracked));
@@ -36,6 +39,7 @@
       tree = a;
       missing = b.filter((t) => t.status === 'missing_in_immich');
       loaded = true;
+      cover = await api.get<NonNullable<typeof cover>>('/api/coverage');
     } catch (e: any) {
       err = e.message;
     }
@@ -84,6 +88,9 @@
           <span class="muted small">
             {t.photo_count.toLocaleString()} photo{t.photo_count === 1 ? '' : 's'}{t.kids ? ` · ${t.kids} tag${t.kids === 1 ? '' : 's'} inside` : ''}
           </span>
+          {#if pct(t.id) !== null}
+            <span class="cover" title="Photos with a tag directly in {t.name}, or marked None"><span class="bar"><span style="width: {pct(t.id)}%"></span></span> {pct(t.id)}% of photos</span>
+          {/if}
         </a>
         {#if t.tracked}
           {#if t.tracked.pending}<a class="pill todo" href="/review?tag={t.tracked.id}">{t.tracked.pending} to review</a>
@@ -119,6 +126,9 @@
   li + li { border-top: 1px solid var(--border); }
   li > a:not(.pill) { flex: 1; min-width: 0; color: var(--text); text-decoration: none; padding: .35rem 0; }
   .name { display: block; overflow-wrap: anywhere; }
+  .cover { display: flex; align-items: center; gap: .5rem; font-size: .8rem; color: var(--muted); margin-top: .2rem; white-space: nowrap; }
+  .bar { flex: 0 1 140px; height: 6px; border-radius: 3px; background: var(--border); overflow: hidden; }
+  .bar span { display: block; height: 100%; background: var(--primary); }
   .fold { width: 36px; height: 44px; flex: none; padding: 0; border: none; background: none; color: var(--muted); }
   .track { color: var(--primary); border: none; background: none; padding: .5rem; }
   .todo { background: var(--primary); color: var(--primary-fg); text-decoration: none; padding: .3rem .7rem; }

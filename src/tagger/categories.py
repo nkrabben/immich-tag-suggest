@@ -16,6 +16,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .immich_db import ImmichDB, ImmichTag
+from .runner import Runner
 from .scorer import MIN_POSITIVES, l2_normalize
 from .state import ActionLog, PendingWrite, SortAnswer, get_setting, utcnow
 from .writes import Writer, new_tag, split_new_tag
@@ -219,7 +220,7 @@ def new_option(tags: dict[str, ImmichTag], cat: Category, name: str) -> str:
 @dataclass
 class Library:
     photos: list[tuple[str, str]]  # (asset id, taken) still to sort, newest first
-    total: int  # photos with the tag, sorted ones included
+    total: int  # sorted ones included
     tagged: dict[str, dict[str, set[str]]]  # category -> asset -> option ids it has
     none: dict[str, set[str]]  # category -> assets answered "none fits"
 
@@ -227,8 +228,10 @@ class Library:
         return bool(self.tagged[cat].get(asset)) or asset in self.none[cat]
 
 
-def library(s: Session, db: ImmichDB, owner: str, source: ImmichTag, cats: list[Category]) -> Library:
-    """Immich says which tags a photo has. The app's own answers add only what
+def library(s: Session, db: ImmichDB, owner: str, photos: dict[str, str], cats: list[Category]) -> Library:
+    """photos: asset -> taken.
+
+    Immich says which tags a photo has. The app's own answers add only what
     Immich can't know: "none fits", and choices still queued by dry run. A tag
     you later remove in Immich, or a write that failed, is therefore asked again."""
     tagged: dict[str, dict[str, set[str]]] = {c.id: {} for c in cats}
@@ -246,12 +249,77 @@ def library(s: Session, db: ImmichDB, owner: str, source: ImmichTag, cats: list[
         elif status == "queued" and cat_of.get(a.immich_tag_id) == a.category_id:
             tagged[a.category_id].setdefault(a.asset_id, set()).add(a.immich_tag_id)
 
-    # Own photos only: tags can't be written to anyone else's.
-    mine = db.taken_at(owner, db.tag_asset_ids(owner, source.id, include_descendants=True))
-    lib = Library([], len(mine), tagged, none)
-    lib.photos = sorted(((a, t) for a, t in mine.items() if not all(lib.answered(c.id, a) for c in cats)),
+    lib = Library([], len(photos), tagged, none)
+    lib.photos = sorted(((a, t) for a, t in photos.items() if not all(lib.answered(c.id, a) for c in cats)),
                         key=lambda p: (p[1], p[0]), reverse=True)
     return lib
+
+
+@dataclass
+class Scope:
+    """What Sort goes through: the configured tag, or one category's gaps."""
+
+    title: str
+    cats: list[Category]
+    photos: dict[str, str]  # asset -> taken. Own only: tags can't be written to anyone else's.
+    tags: dict[str, ImmichTag]
+
+
+def scope(s: Session, db: ImmichDB, owner: str, category: str | None = None, year: str | None = None) -> Scope | None:
+    """None = sorting isn't set up. With category: own photos (of that year) and
+    that category alone, whatever the setup says."""
+    tags = {t.id: t for t in db.owner_tags(owner)}
+    if category is None:
+        found = setup(s, db, owner)
+        if found is None:
+            return None
+        source, cats = found
+        return Scope(source.value, cats, db.taken_at(owner, db.tag_asset_ids(owner, source.id, include_descendants=True)), tags)
+    cats = every_category(s, tags, category)
+    if not cats:
+        raise SortError("This category no longer has tags to choose from")
+    photos = own_photos(s, db, owner)
+    if year:
+        photos = {a: t for a, t in photos.items() if t[:4] == year}
+    return Scope(f"No {cats[0].name}" + (f", {year}" if year else ""), cats, photos, tags)
+
+
+def every_category(s: Session, tags: dict[str, ImmichTag], only: str | None = None) -> list[Category]:
+    cats = [Category(c, tags[c].value, {o.id: o for o in opts})
+            for c, opts in options(tags).items() if only in (None, c)]
+    _add_queued_tags(s, cats)
+    return cats
+
+
+def own_photos(s: Session, db: ImmichDB, owner: str) -> dict[str, str]:
+    """The owner's photos, without those the user keeps out of suggestions."""
+    photos = db.taken_at(owner)
+    for a in Runner.excluded_assets(s, db, owner):
+        photos.pop(a, None)
+    return photos
+
+
+def coverage(s: Session, db: ImmichDB, owner: str) -> dict:
+    """How many photos have an answer (a tag, or "None") in each category."""
+    tags = {t.id: t for t in db.owner_tags(owner)}
+    cats = every_category(s, tags)
+    photos = own_photos(s, db, owner)
+    lib = library(s, db, owner, {}, cats)
+    return {"total": len(photos),
+            "covered": {c.id: len((lib.tagged[c.id].keys() | lib.none[c.id]) & photos.keys()) for c in cats}}
+
+
+def coverage_by_year(s: Session, db: ImmichDB, owner: str, category: str) -> dict:
+    sc = scope(s, db, owner, category)
+    assert sc is not None
+    lib = library(s, db, owner, sc.photos, sc.cats)
+    years: dict[str, list[int]] = {}
+    for t in sc.photos.values():
+        years.setdefault(t[:4], [0, 0])[0] += 1
+    for _, t in lib.photos:
+        years[t[:4]][1] += 1
+    return {"total": lib.total, "missing": len(lib.photos),
+            "years": [{"year": y, "total": n, "missing": m} for y, (n, m) in sorted(years.items(), reverse=True)]}
 
 
 def _examples(cat: Category, tagged: dict[str, set[str]]) -> dict[str, list[str]]:

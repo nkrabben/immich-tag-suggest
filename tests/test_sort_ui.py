@@ -106,3 +106,22 @@ def test_sort_flow(server, page, world):  # noqa: F811
     page.get_by_role("button", name="Undo").click()
     page.get_by_text("2 of 3 similar shots").wait_for()
     assert server["mock"].writes == []
+
+
+def test_coverage_leads_to_sorting(server, page, world):  # noqa: F811
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.goto(f"{server['base']}/tags")
+    page.get_by_text("78% of photos").first.wait_for()  # 240 of 306
+    if SHOTS:
+        page.screenshot(path=str(SHOTS / "cover-tags.png"))
+    page.get_by_role("link", name="Place", exact=False).first.click()
+    gaps = page.get_by_test_id("gaps")
+    gaps.wait_for()
+    if SHOTS:
+        page.screenshot(path=str(SHOTS / "cover-tag.png"))
+    gaps.get_by_role("link", name="2025").click()
+    page.get_by_text("No Place, 2025 · 66 of 306 left").wait_for()
+    assert page.get_by_role("region", name="Subject").count() == 0
+    page.get_by_role("region", name="Place").get_by_role("button", name="None").click()
+    page.get_by_role("button", name="Save").click()
+    page.wait_for_function("!document.querySelector('[data-testid=left]').textContent.includes('66 of')")

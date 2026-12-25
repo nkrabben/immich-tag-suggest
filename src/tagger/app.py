@@ -60,7 +60,7 @@ def create_app(cfg: config.Config | None = None, ctx: Ctx | None = None,
     app.state.ctx = ctx
     app.state.signer = TimestampSigner(auth.load_secret(cfg.data_dir))
     for r in (auth.router, runs.router, tags.router, review.router, admin.router, connection.router, servers.router,
-              sort.router):
+              sort.router, sort.coverage_router):
         app.include_router(r)
 
     if web_dir and (web_dir / "index.html").exists():

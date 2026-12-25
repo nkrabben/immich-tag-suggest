@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { page } from '$app/state';
   import { api } from '$lib/api';
   import { refreshStatus, toast } from '$lib/stores.svelte';
   import Photo from '$lib/Photo.svelte';
@@ -14,6 +15,10 @@
   // A tag, null for "None", or a tag to create.
   type Choice = string | null | { create: string };
   type Batch = { configured: boolean; tag: string; total: number; left: number; categories: Category[]; items: Unit[]; next: string | null };
+
+  // From a tag's coverage: go through that category's gaps instead of the setup's tag.
+  const gap = page.url.searchParams.get('category');
+  const year = page.url.searchParams.get('year');
 
   let info = $state<Batch | null>(null);
   let items = $state<Unit[]>([]); // the first one is on screen
@@ -52,7 +57,11 @@
     loading = true;
     err = '';
     try {
-      const b = await api.get<Batch>(`/api/sort${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`);
+      const p = new URLSearchParams();
+      if (cursor) p.set('cursor', cursor);
+      if (gap) p.set('category', gap);
+      if (gap && year) p.set('year', year);
+      const b = await api.get<Batch>(`/api/sort?${p}`);
       info = b;
       if (b.configured) {
         items = b.items;
@@ -93,7 +102,7 @@
         if (ch && typeof ch === 'object') new_tags[c.id] = ch.create;
         else choices[c.id] = ch;
       }
-      const r = await api.post<any>('/api/sort/save', { asset_ids: saved.map((p) => p.asset_id), choices, new_tags });
+      const r = await api.post<any>('/api/sort/save', { asset_ids: saved.map((p) => p.asset_id), choices, new_tags, category: gap });
       for (const n of r.created) {
         info?.categories.find((c) => c.id === n.category_id)?.options.push({ id: n.id, name: n.name, photo_count: 0 });
         kept[n.category_id] = n.id;
@@ -191,7 +200,7 @@
   {#if info?.configured}<span class="muted" data-testid="left">{info.tag} · {left} of {info.total} left</span>{/if}
   <div class="spacer"></div>
   {#if last}<button onclick={undo} disabled={saving}>Undo</button>{/if}
-  <a class="muted" href="/settings/sorting">Set up</a>
+  {#if gap}<a class="muted" href="/tags/{gap}">Back to tag</a>{:else}<a class="muted" href="/settings/sorting">Set up</a>{/if}
 </div>
 
 {#if err}
@@ -207,7 +216,7 @@
   <div class="card empty">
     {#if skipped}<p>That's the end. You skipped {skipped}.</p><button onclick={restart}>Go through what's left</button>
     {:else if left > 0}<p>{left} still to sort.</p><button onclick={restart}>Go through what's left</button>
-    {:else}<p>Every photo tagged {info?.tag} is sorted.</p>{/if}
+    {:else}<p>{gap ? 'Nothing left here.' : `Every photo tagged ${info?.tag} is sorted.`}</p>{/if}
   </div>
 {:else if info}
   <div class="sorter">

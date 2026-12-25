@@ -306,6 +306,28 @@ def test_new_tag_live_and_existing_name(sc, sw):
     assert r["created"] == [] and two in sc.mock.tag_assets[sw.tags["Place/Beach"]]
 
 
+def test_coverage_and_sorting_a_gap(sc, sw, pg):
+    place = sw.tags["Place"]
+    c = sc.get("/api/coverage").json()
+    # 240 tagged, 60 in Inbox, 6 in Burst; Bob's photo doesn't count.
+    assert c["total"] == 306 and c["covered"][place] == 240 and c["covered"][sw.tags["Place/Abroad"]] == 0
+    y = sc.get(f"/api/coverage/{place}").json()
+    assert y == {"total": 306, "missing": 66, "years": [{"year": "2025", "total": 306, "missing": 66}]}
+    assert sc.get(f"/api/coverage/{sw.tags['Empty']}").status_code == 404
+
+    # No setup needed; only the one category is asked.
+    d = sc.get("/api/sort", params={"category": place, "year": "2025", "limit": 100}).json()
+    assert d["left"] == 66 and [x["name"] for x in d["categories"]] == ["Place"]
+    assert sc.get("/api/sort", params={"category": place, "year": "2024"}).json()["items"] == []
+    a = aid(d["items"][0])
+    r = sc.post("/api/sort/save", json={"asset_ids": [a], "choices": {place: None}, "category": place})
+    assert r.status_code == 200
+    assert sc.get("/api/coverage").json()["covered"][place] == 241  # "None" counts as done
+    # Photos kept out of suggestions are kept out of the gaps too.
+    sc.put("/api/settings", json={"exclude_tag_ids": [sw.tags["Burst"]]})
+    assert sc.get("/api/coverage").json()["total"] == 300
+
+
 def test_train_edge_cases():
     rng = np.random.default_rng(0)
     v = lambda c, n: categories.l2_normalize(c + 0.3 * rng.normal(size=(n, 16)))  # noqa: E731
