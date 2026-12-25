@@ -1,6 +1,7 @@
 # Immich Tag Suggester. Runs on the Immich Docker host as its own compose
 # project, attached to Immich's existing network (it is not added to Immich's
-# compose file). Settings come from .env next to this file; see example.env.
+# compose file). Docker-level settings come from .env next to this file (see
+# example.env); the rest can be set in the app.
 
 name: immich-tag-suggester
 

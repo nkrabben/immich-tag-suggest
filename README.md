@@ -9,7 +9,7 @@ web UI, and accepted ones get the real tag in Immich.
 - **Reads:** Immich's Postgres through a read-only role, plus Immich's
   thumbs folder, mounted read-only. The library (originals) is never mounted.
 - **Writes:** only through the Immich API, only tags, only for the tag
-  owner's photos, and only once `DRY_RUN=false`.
+  owner's photos on the main server, and only once dry run is off.
 - **State:** SQLite in the `tagger-data` volume (`/data/tagger.db`).
 
 Full design: [spec.md](spec.md).
@@ -46,55 +46,118 @@ It needs these permissions:
 Permission names change between Immich versions, so check them against your
 server's `/api/spec.json`.
 
-### 3. Configure
+### 3. Docker settings
 
 ```bash
 git clone https://github.com/nkrabben/immich-tag-suggest.git && cd immich-tag-suggest
 cp example.env .env    # then edit .env
 ```
 
-You must set:
+Only what Docker itself needs has to be in `.env`:
 
 | Variable | Meaning |
 |---|---|
 | `IMMICH_THUMB_LOCATION` | host path of Immich's thumbs folder: your `THUMB_LOCATION` if thumbs are mounted separately, else `<UPLOAD_LOCATION>/thumbs` (mounted read-only) |
 | `IMMICH_NETWORK` | Immich's Docker network, usually `immich_default` (`docker network ls`) |
-| `IMMICH_API_KEY` | the tag owner's API key |
-| `IMMICH_PUBLIC_URL` | the address you open Immich at, for "open in Immich" links |
-| `IMMICH_MEDIA_PREFIX` | the path prefix Immich stores in its DB, before `/thumbs/...`: `/usr/src/app/upload` on older installs, `/data` on newer ones. Check one row with `SELECT path FROM asset_file LIMIT 1;` |
-| `DB_PASSWORD` | password of the `tag_suggester` role |
-| `APP_PASSWORD` or `AUTH_PROXY_HEADER` | UI login (see Auth) |
-
-Optional settings (defaults in brackets): `IMMICH_URL` [`http://immich-server:2283`],
-`DB_HOST` [`database`], `DB_PORT` [`5432`], `DB_NAME` [`immich`],
-`DB_USER` [`tag_suggester`], `TAGGER_PORT` [`8080`], `DRY_RUN` [`true`],
-`TZ` [UTC]. `DB_HOST` and `IMMICH_URL` use Immich's compose service names.
-They work because this container joins Immich's network.
+| `TAGGER_PORT` | port for the web UI [`8080`] |
 
 ### 4. Start
 
 ```bash
 docker compose up -d --build
-docker compose logs -f
+docker compose logs | grep "setup code"
 ```
 
-Then open `http://<host>:8080`. If the schema check fails at startup, the UI
-shows a banner and the log says what doesn't match.
+Open `http://<host>:8080`, choose a password with the setup code, then fill in
+**Settings → Connection**: Immich address, API key, and the database role from
+step 1. "Test connection" says what's wrong if something is.
 
 To update: `git pull && docker compose up -d --build`.
 
+### Settings in `.env` instead
+
+Every connection setting can also come from `.env`. A value changed in the app
+wins over `.env` until you reset it there.
+
+| Variable | Default |
+|---|---|
+| `IMMICH_URL` | `http://immich-server:2283` (Immich's compose service name; works because this container joins Immich's network) |
+| `IMMICH_PUBLIC_URL` | same as `IMMICH_URL`; the address you open Immich at, for "Open in Immich" links |
+| `IMMICH_API_KEY` | none |
+| `IMMICH_MEDIA_PREFIX` | found automatically: the part before `/thumbs/...` in the paths Immich stores |
+| `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER` | `database`, `5432`, `immich`, `tag_suggester` |
+| `DB_PASSWORD` | none |
+| `TZ` | `Etc/UTC`; the schedule's timezone can also be set in Settings |
+| `DRY_RUN` | unset. `true` locks dry run on, so it can't be turned off in Settings |
+
+Keys and passwords entered in the app are stored unencrypted in
+`/data/tagger.db` (readable only by the app's user), so protect backups of that
+volume as you would `.env`. They are never sent back to the browser, and
+changing an address means entering its key or password again.
+
+## Other Immich servers
+
+Settings → Other Immich servers adds servers whose photos are searched for
+matches to your tags. Tags and training stay on the main server.
+
+- **View-only.** You can match or reject their photos in Review and export
+  matches as CSV, but nothing is ever written to them.
+- **Same CLIP model required**, because scores mean nothing across models. It
+  is checked when you save and before every run: first by comparing the
+  embeddings of files that are on both servers, then by the model names in
+  Immich's settings. If neither can tell, the app asks you to confirm.
+- **A server that's offline** is skipped. Its pending suggestions stay, and its
+  photos are scored when it's back.
+
+Each one needs:
+1. The read-only role from step 1, created on that server's database.
+2. Its Postgres reachable from this container. Immich doesn't publish that port
+   by default. Publish it on a LAN or VPN address only
+   (`ports: ["10.0.0.5:5432:5432"]`), never to the internet.
+3. A thumbnail source, or its photos show as blank tiles. Either an API key
+   (shows only photos that key's user can see), or its thumbs folder mounted
+   here under a name starting with `/immich-media-`, in
+   `docker-compose.override.yml`:
+
+   ```yaml
+   services:
+     tag-suggester:
+       volumes:
+         - /mnt/cabin/immich/thumbs:/immich-media-cabin/thumbs:ro
+   ```
+
+## How tags are matched
+
+Immich turns each photo into a list of numbers (a CLIP embedding); similar
+photos get similar numbers. Each tag uses one of two strategies:
+
+| | Average look (`centroid`) | Learned boundary (`logreg`) |
+|---|---|---|
+| Idea | Average the tag's photos into one "typical photo", push it away from the average rejected one, suggest what's most similar | Learn which traits separate the tag's photos from rejected ones and a random sample of untagged ones |
+| Photos needed | 3 | about 20 |
+| Good for | Tags with one look: a certain dog, sunsets, receipts | Varied tags, and telling look-alikes apart |
+| Weak when | The tag has several looks: the average resembles none of them | There are few examples, or many photos that belong to the tag are still untagged |
+| Rejections | Nudge the typical photo away | Count 3× a random photo, so they help more |
+| Score | Similarity | Confidence, 0 to 1 |
+
+**Auto** uses average look below 20 photos and learned boundary from 20 up. The
+automatic threshold is the score that would have found about 80% of the photos
+already tagged. The two scores aren't on the same scale, so changing strategy in
+the app sets a hand-picked threshold back to auto.
+
 ## Auth
 
-Set exactly one:
-- `APP_PASSWORD`: one shared password, which gives a signed cookie valid for 30 days.
+One shared password, which gives a signed cookie valid for 30 days. On first
+start you choose it in the browser with the setup code from the log; change it
+under Settings → Login. Or set one of these in `.env`, which wins over the app:
+- `APP_PASSWORD`: the password. Also the way back in if you forget the one set in the app.
 - `AUTH_PROXY_HEADER`: trust a header set by your reverse proxy (for
   example `Remote-User` from Authelia). **The proxy must strip that header
   from client requests**, or anyone can send it. Don't publish the port
   directly if you use this.
 - `AUTH_DISABLED=true`: no login. Use it only on a trusted network.
 
-If none of these is set, the API refuses every request, so a missing
-variable never leaves the app open.
+Until a password or one of these is set, the API refuses every request.
 
 ## Sidecars and `/suggested` tags
 
@@ -106,7 +169,7 @@ and look at its `.xmp`. If the tag shows up there, keep the mirror off.
 
 ## Go-live checklist
 
-The app starts with `DRY_RUN=true`. In that mode nothing is written to
+The app starts in dry run. In that mode nothing is written to
 Immich: accepts and rejects are recorded, and their Immich changes queue up
 under Settings → Queued changes.
 
@@ -114,8 +177,8 @@ under Settings → Queued changes.
    `tag_suggester`, `CREATE TABLE t (x int);` must fail.
 2. Check sidecar behaviour (above) and set the `/suggested` mirror on or off.
 3. Run once on a tag and review the suggestions.
-4. Set `DRY_RUN=false` in `.env`, then `docker compose up -d`. That only
-   unlocks the Dry run switch in Settings; turn it off there.
+4. Turn Dry run off in Settings. If the switch is locked, remove `DRY_RUN=true`
+   from `.env` and run `docker compose up -d`.
 5. When asked, Apply or Discard the queued changes.
 6. Accept one suggestion and confirm within a few seconds that the photo has
    the real tag in Immich.
@@ -125,7 +188,7 @@ under Settings → Queued changes.
 This was built and tested against a synthetic Immich schema and a mocked
 API. On first deploy, check:
 - the startup schema check passes on your Immich version
-- thumbnails load from disk. If `IMMICH_MEDIA_PREFIX` or `IMMICH_THUMB_LOCATION`
+- thumbnails load from disk. If `IMMICH_THUMB_LOCATION` (or a media prefix you set)
   is wrong, your own photos still show (fetched from the Immich API instead),
   but other users' photos have no thumbnail. A prefix mismatch is logged;
   a wrong mount is not.
@@ -142,14 +205,14 @@ The tests need Postgres 17 with pgvector and Chromium installed locally
 uv sync
 cd web && npm ci && npm run build && cd ..
 uv run pytest
-DRY_RUN=true AUTH_DISABLED=true DATA_DIR=./data uv run tagger
+AUTH_DISABLED=true DATA_DIR=./data uv run tagger
 ```
 
 ## Limitations
 
 - Only suggests tags that already exist and have example photos. It doesn't
   invent new tags.
-- One tag owner per install. Other users' photos are never tagged.
+- One tag owner per install. Other users' photos, and photos on other servers, are never tagged.
 - Depends on Immich's DB schema, which changes between releases. The startup
   check catches mismatches but doesn't fix them.
 - Needs smart search (CLIP) to have run in Immich. Photos with no embedding

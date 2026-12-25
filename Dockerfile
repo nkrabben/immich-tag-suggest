@@ -40,7 +40,8 @@ RUN useradd --uid 1000 --user-group --no-create-home tagger \
     && mkdir /data && chown tagger:tagger /data
 USER tagger
 
-ENV DATA_DIR=/data DRY_RUN=true
+# Dry run is on until it's switched off in Settings; DRY_RUN=true would lock it on.
+ENV DATA_DIR=/data
 VOLUME /data
 EXPOSE 8080
 

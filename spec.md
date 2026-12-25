@@ -581,3 +581,16 @@ fixture embeddings), Playwright smoke test for Review.
   any tracked tag. Saving the list expires pending suggestions it covers;
   removing a tag from it re-checks old photos on the next run. Only the tag
   owner's own tags can be listed (never */suggested).
+- Config in the app (user's request, 2026-12-25): connection, timezone and
+  login password are editable in Settings; .env gives defaults and only the
+  Docker-level values (mounts, network, port) must be there. DRY_RUN locks the
+  switch only when explicitly true; unset, the app still starts in dry run.
+  Replaces the "env vars only" config of section 9. With no login configured
+  the API still refuses requests; the first password needs a setup code from
+  the log.
+- Other Immich servers (user's request, 2026-12-25): their photos are
+  candidates for the main server's tags, view-only like other users' photos.
+  Ids are stored as "<server id>:<uuid>". Skipped unless the CLIP model
+  matches (shared files, then model names, then the user's confirmation).
+- Review on a phone (user's request, 2026-12-25): Accept/Reject are two large
+  buttons in a bottom dock; Undo appears as a message after each decision.
