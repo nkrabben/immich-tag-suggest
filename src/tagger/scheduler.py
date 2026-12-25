@@ -20,12 +20,37 @@ JOB_ID = "scheduled-run"
 DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
 
 
+def _weekdays(field: str) -> str:
+    """Cron numbers weekdays from Sunday=0 (7 also Sunday), APScheduler from
+    Monday=0, so "1-5" passed through would run Tuesday-Saturday. Spell the
+    days out by name instead."""
+    if field == "*" or not any(c.isdigit() for c in field):
+        return field
+    names = [d[:3].lower() for d in DAYS]
+    out: list[str] = []
+    for part in field.split(","):
+        span, _, step = part.partition("/")
+        lo, dash, hi = span.partition("-")
+        if span == "*":
+            lo, hi = "0", "6"
+        elif not dash:
+            hi = "6" if step else lo
+        if not (lo.isdigit() and hi.isdigit() and (step.isdigit() or not step)):
+            raise ValueError(f"day-of-week {part!r} not understood")
+        a, b, n = int(lo), int(hi), int(step or 1)
+        if not (0 <= a <= b <= 7 and n >= 1):
+            raise ValueError(f"day-of-week {part!r} out of range (0-7, Sunday is 0 or 7)")
+        out += [names[d % 7] for d in range(a, b + 1, n)]
+    return ",".join(dict.fromkeys(out))
+
+
 def trigger(expr: str, tz=None) -> CronTrigger:
     """Parse a 5-field crontab; raises ValueError with a readable message."""
-    if len(expr.split()) != 5:
+    f = expr.split()
+    if len(f) != 5:
         raise ValueError("expected 5 fields: minute hour day-of-month month day-of-week")
     try:
-        return CronTrigger.from_crontab(expr, timezone=tz or get_localzone())
+        return CronTrigger.from_crontab(" ".join([*f[:4], _weekdays(f[4])]), timezone=tz or get_localzone())
     except ValueError as e:
         raise ValueError(f"invalid cron expression: {e}") from e
 

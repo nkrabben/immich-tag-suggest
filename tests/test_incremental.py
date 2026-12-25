@@ -348,6 +348,14 @@ def test_schedule_setting_reschedules(client, live):
         assert not c.get("/api/settings/cron-preview", params={"expr": "nope"}).json()["valid"]
 
 
+@pytest.mark.parametrize("dow,days", [
+    ("1-5", {1, 2, 3, 4, 5}), ("0,6", {6, 7}), ("0", {7}), ("7", {7}), ("5-7", {5, 6, 7}), ("*/2", {2, 4, 6, 7}),
+    ("mon-fri", {1, 2, 3, 4, 5}), ("*", {1, 2, 3, 4, 5, 6, 7})])
+def test_cron_weekdays_count_from_sunday(dow, days):
+    # Independent of today's weekday: look at two weeks of fire times.
+    assert {t.isoweekday() for t in scheduler.next_times(f"0 3 * * {dow}", 14)} == days
+
+
 def test_scheduled_fire_runs_nightly_tags_only(client, live):
     with client(DRY_RUN="true") as c:
         dog = c.post("/api/tags", json={"immich_tag_id": live.w.tags["Dog"]}).json()["id"]
