@@ -36,6 +36,15 @@
   let queue: Promise<unknown> = Promise.resolve();
   let history: { removed: Item[]; decision: string; tag: number | null }[] = [];
 
+  // The last decision, offered for undo while the server still allows it (30 s).
+  let snack = $state('');
+  let snackTimer: ReturnType<typeof setTimeout>;
+  function showSnack(text: string) {
+    snack = text;
+    clearTimeout(snackTimer);
+    snackTimer = setTimeout(() => (snack = ''), 29000);
+  }
+
   let gridEl = $state<HTMLElement>();
   let sentinel = $state<HTMLElement>();
 
@@ -116,6 +125,8 @@
     const entry = { removed: ts, decision, tag };
     history.push(entry);
     if (items.length < 40) loadMore();
+    const verb = decision === 'reject' ? 'Rejected' : ts.every((t) => !t.writable) ? 'Matched' : 'Accepted';
+    showSnack(`${verb} ${ts.length} photo${ts.length === 1 ? '' : 's'}`);
 
     enqueue(() => api.post<any>('/api/suggestions/decide', { ids: [...ids], decision }))
       .then((r) => {
@@ -128,6 +139,7 @@
         counts[decision === 'accept' ? 'accepted' : 'rejected'] -= ts.length;
         bumpPending(tag, ts.length);
         history = history.filter((h) => h !== entry);
+        snack = '';
         toast(`Couldn't save: ${e.message}`, 'error');
       });
   }
@@ -139,6 +151,7 @@
 
   function undo() {
     const last = history.at(-1);
+    snack = '';
     enqueue(() => api.post<any>('/api/suggestions/undo'))
       .then(() => {
         if (last) {
@@ -283,22 +296,11 @@
 {#if !tags.length && !loading}
   <div class="card empty">No tracked tags yet. <a href="/tags">Track a tag</a>, then run a scan from the <a href="/">dashboard</a>.</div>
 {:else}
-  {#if selected.size}
-  <div class="actions row">
-    <strong>{selected.size} selected</strong>
-    <button class="primary" onclick={() => decide('accept')}>{acceptLabel} <kbd>A</kbd></button>
-    <button class="danger" onclick={() => decide('reject')}>Reject <kbd>R</kbd></button>
-    <button onclick={selectAll}>Select all</button>
-    <button onclick={() => (selected = new Set())}>Clear</button>
-    <div class="spacer"></div>
-    <button onclick={undo} title="Undo last action (Ctrl/Cmd+Z, 30 s)">Undo</button>
-  </div>
-  {:else}
-  <p class="muted hint">
+  <p class="muted hint keys">
     Click to select, shift-click for a range. <kbd>A</kbd> accept · <kbd>R</kbd> reject · <kbd>O</kbd> open in Immich ·
     <kbd>F</kbd> fast mode · arrows move · <kbd>Ctrl</kbd>+<kbd>Z</kbd> undo
   </p>
-  {/if}
+  <p class="muted hint touch">Tap photos to select them. Double-tap to view one large.</p>
 
   <div class="grid" bind:this={gridEl} data-testid="grid">
     {#each items as it, i (it.id)}
@@ -331,6 +333,34 @@
   </div>
 {/if}
 
+{#snippet choice(accept: string)}
+  <div class="choice">
+    <button class="reject" onclick={() => decide('reject')}>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg> Reject <kbd>R</kbd>
+    </button>
+    <button class="accept" onclick={() => decide('accept')}>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 13l5 5L20 7" /></svg> {accept} <kbd>A</kbd>
+    </button>
+  </div>
+{/snippet}
+
+{#if !fast && selected.size}
+  <div class="dock" role="toolbar" aria-label="Selected photos">
+    <div class="dock-top">
+      <strong>{selected.size} selected</strong>
+      <div class="spacer"></div>
+      <button class="text" onclick={selectAll} disabled={selected.size === items.length}>Select all</button>
+      <button class="text" onclick={() => (selected = new Set())}>Clear</button>
+    </div>
+    {@render choice(acceptLabel)}
+  </div>
+{:else if !fast && snack}
+  <div class="snack" role="status">
+    <span>{snack}</span>
+    <button class="text" onclick={undo}>Undo</button>
+  </div>
+{/if}
+
 {#if fast && current}
   <div class="fast" role="dialog" aria-label="Fast review">
     <div class="fast-top row">
@@ -338,20 +368,19 @@
       <span class="muted">{reviewed} of {total} reviewed · score {current.score.toFixed(3)}</span>
       {#if !current.writable}<span class="pill">Owned by {current.owner_name}</span>{/if}
       <div class="spacer"></div>
+      {#if snack}<button onclick={undo} title={snack}>Undo</button>{/if}
+      {#if current.immich_url}<button onclick={() => open(current)}>Open in Immich <kbd>O</kbd></button>{/if}
       <button onclick={() => (fast = false)}>Close <kbd>Esc</kbd></button>
     </div>
-    <img class="big" src="{current.thumb}?size=preview" alt="" />
+    <div class="stage">
+      <img class="big" src="{current.thumb}?size=preview" alt="" />
+      <button class="step prev" aria-label="Previous photo" disabled={cursor === 0} onclick={() => move(cursor - 1)}>‹</button>
+      <button class="step next" aria-label="Next photo" disabled={cursor >= items.length - 1} onclick={() => move(cursor + 1)}>›</button>
+    </div>
     {#each items.slice(cursor + 1, cursor + 4) as pre (pre.id)}
       <img hidden src="{pre.thumb}?size=preview" alt="" />
     {/each}
-    <div class="fast-bottom row">
-      <button onclick={() => move(cursor - 1)}>← Prev</button>
-      <button class="primary" onclick={() => decide('accept')}>{current.writable ? 'Accept' : 'Match'} <kbd>A</kbd></button>
-      <button class="danger" onclick={() => decide('reject')}>Reject <kbd>R</kbd></button>
-      {#if current.immich_url}<button onclick={() => open(current)}>Open in Immich <kbd>O</kbd></button>{/if}
-      <button onclick={undo}>Undo</button>
-      <button onclick={() => move(cursor + 1)}>Next →</button>
-    </div>
+    {@render choice(current.writable ? 'Accept' : 'Match')}
   </div>
 {/if}
 
@@ -360,10 +389,25 @@
   .top { margin-bottom: .75rem; }
   .progress { font-variant-numeric: tabular-nums; }
   .hint { font-size: .8rem; margin: 0 0 .5rem; min-height: 2.4rem; display: flex; align-items: center; flex-wrap: wrap; gap: .25rem; }
-  .actions {
-    position: sticky; top: 64px; z-index: 10; background: var(--primary-soft); border-radius: 999px;
-    padding: .4rem .75rem; margin-bottom: .5rem; min-height: 2.4rem;
+  .hint.touch { display: none; }
+  /* Selection dock: the two decisions get the room, everything else is a text link above them. */
+  .dock, .snack {
+    position: fixed; z-index: 15; bottom: calc(1rem + env(safe-area-inset-bottom)); left: calc(var(--sidebar) + 50% - var(--sidebar) / 2);
+    transform: translateX(-50%); background: var(--card); border: 1px solid var(--border); box-shadow: 0 6px 24px #0005;
   }
+  .dock { width: min(460px, calc(100vw - var(--sidebar) - 2rem)); border-radius: 18px; padding: .5rem .75rem .75rem; }
+  .dock-top { display: flex; align-items: center; min-height: 2.5rem; }
+  .snack { display: flex; align-items: center; gap: 1rem; border-radius: 12px; padding: .35rem .5rem .35rem 1rem; white-space: nowrap; }
+  .text { border: none; background: none; color: var(--primary); padding: .5rem .6rem; font-weight: 500; }
+  .choice { display: grid; grid-template-columns: 1fr 1fr; gap: .6rem; width: 100%; max-width: 460px; margin: 0 auto; }
+  .choice button {
+    display: flex; align-items: center; justify-content: center; gap: .5rem; min-height: 52px; border-radius: 14px;
+    font-size: 1.05rem; font-weight: 600; touch-action: manipulation;
+  }
+  .choice svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; }
+  .choice .accept { background: var(--primary); color: var(--primary-fg); border-color: var(--primary); }
+  .choice .reject { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 45%, transparent); }
+  .choice kbd { opacity: .7; font-weight: 400; }
   .empty { margin-top: 1rem; text-align: center; padding: 2rem; }
   .grid { display: flex; flex-wrap: wrap; gap: 4px; --h: 180px; }
   .grid::after { content: ''; flex-grow: 999999; } /* keep the last row from stretching */
@@ -388,17 +432,31 @@
   .err { color: var(--bad); }
   .fast {
     position: fixed; inset: 0; background: #000; z-index: 50; display: flex; flex-direction: column;
-    color: #eee; padding: 1rem;
+    color: #eee; padding: 1rem 1rem calc(1rem + env(safe-area-inset-bottom));
   }
   .fast button { background: #222; color: #eee; border-color: #444; }
-  .fast button.primary { background: #adcbfa; color: #0b1a3a; }
-  .fast button.danger { color: #f28b82; }
+  .fast .choice .accept { background: #adcbfa; color: #0b1a3a; border-color: #adcbfa; }
+  .fast .choice .reject { color: #f28b82; border-color: #f28b8280; }
   .fast .muted { color: #aaa; }
   .fast .pill { background: #333; color: #eee; }
-  .big { flex: 1; min-height: 0; object-fit: contain; width: 100%; margin: 1rem 0; }
-  .fast-bottom { justify-content: center; }
+  .stage { flex: 1; min-height: 0; position: relative; margin: .75rem 0; }
+  .big { width: 100%; height: 100%; object-fit: contain; display: block; }
+  .fast .step {
+    position: absolute; top: 50%; transform: translateY(-50%); width: 48px; height: 72px; padding: 0; border: none;
+    border-radius: 12px; background: #0008; font-size: 2rem; line-height: 1;
+  }
+  .step.prev { left: 0; }
+  .step.next { right: 0; }
+  .step:disabled { visibility: hidden; }
   @media (max-width: 800px) {
     .grid { --h: 110px; }
-    .hint kbd, .hint { font-size: .7rem; }
+    .dock { left: 0; right: 0; bottom: 0; transform: none; width: auto; border-radius: 18px 18px 0 0; border-width: 1px 0 0;
+      padding-bottom: calc(.75rem + env(safe-area-inset-bottom)); }
+    .snack { left: 50%; }
+    .sentinel { padding-bottom: 8rem; } /* the dock never hides the last row */
+  }
+  @media (hover: none) {
+    kbd, .hint.keys { display: none; }
+    .hint.touch { display: flex; }
   }
 </style>

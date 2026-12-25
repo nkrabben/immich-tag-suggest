@@ -12,6 +12,7 @@
   let password = $state('');
   let loginError = $state('');
   let menuOpen = $state(false);
+  let code = $state('');
 
   const nav = [
     { href: '/', label: 'Dashboard', icon: 'M3 13h8V3H3zm0 8h8v-6H3zm10 0h8V11h-8zm0-18v6h8V3z' },
@@ -38,6 +39,18 @@
     }
   }
 
+  async function setup(e: Event) {
+    e.preventDefault();
+    loginError = '';
+    try {
+      await api.post('/api/setup', { code, password });
+      code = password = '';
+      await loadSession();
+    } catch (err: any) {
+      loginError = err.message;
+    }
+  }
+
   onMount(() => {
     loadSession();
     const onUnauth = () => loadSession();
@@ -52,14 +65,20 @@
   const active = (href: string) => (href === '/' ? page.url.pathname === '/' : page.url.pathname.startsWith(href));
 </script>
 
+<svelte:window onkeydown={(e) => { if (e.key === 'Escape') menuOpen = false; }} />
+
 {#if session === null}
   <div class="center muted">Loading…</div>
 {:else if session.mode === 'unconfigured'}
-  <div class="center card narrow">
-    <h1>No login configured</h1>
-    <p>Set <code>APP_PASSWORD</code> (or <code>AUTH_PROXY_HEADER</code> behind a reverse proxy) and restart.
-      To run without a login on a trusted network, set <code>AUTH_DISABLED=true</code>.</p>
-  </div>
+  <form class="center card narrow" onsubmit={setup}>
+    <h1>Choose a password</h1>
+    <p class="muted">The setup code is in the container's log:<br /><code>docker compose logs | grep "setup code"</code></p>
+    <input type="text" placeholder="Setup code" aria-label="Setup code" bind:value={code} autocomplete="off" autocapitalize="none" spellcheck="false" />
+    <input type="password" placeholder="New password (8 or more characters)" aria-label="New password" minlength="8"
+      bind:value={password} autocomplete="new-password" />
+    <button class="primary" type="submit" disabled={!code || password.length < 8}>Set password</button>
+    {#if loginError}<p class="err">{loginError}</p>{/if}
+  </form>
 {:else if !session.authenticated}
   <form class="center card narrow" onsubmit={login}>
     <h1>Tag Suggester</h1>
@@ -74,7 +93,7 @@
 {:else}
   <div class="shell">
     <header>
-      <button class="icon menu" aria-label="Menu" onclick={() => (menuOpen = !menuOpen)}>☰</button>
+      <button class="icon menu" aria-label="Menu" aria-expanded={menuOpen} onclick={() => (menuOpen = !menuOpen)}>☰</button>
       <a class="brand" href="/">
         <img src="/favicon.svg" alt="" width="24" height="24" /> Tag Suggester
       </a>
@@ -83,6 +102,10 @@
         <span class="pill dry" title="Nothing is written to Immich while dry run is on">Dry run</span>
       {/if}
     </header>
+    {#if menuOpen}
+      <!-- Covers the page and header: a tap outside the menu closes it and does nothing else. -->
+      <button class="backdrop" aria-label="Close menu" tabindex="-1" onclick={() => (menuOpen = false)}></button>
+    {/if}
     <nav class={{ open: menuOpen }}>
       {#each nav as n}
         <a href={n.href} class={{ active: active(n.href) }} onclick={() => (menuOpen = false)}>
@@ -129,6 +152,7 @@
     border-bottom: 1px solid var(--border); position: sticky; top: 0; background: var(--bg); z-index: 20;
   }
   .brand { display: flex; align-items: center; gap: .5rem; font-weight: 600; font-size: 1.1rem; color: var(--text); text-decoration: none; }
+  .backdrop { display: none; }
   .menu { display: none; border: none; font-size: 1.3rem; background: none; }
   .pill.dry { background: var(--primary-soft); color: var(--primary); }
   nav { padding: .75rem .5rem; display: flex; flex-direction: column; gap: 2px; position: sticky; top: 64px; align-self: start; }
@@ -152,6 +176,7 @@
     .menu { display: block; }
     nav { display: none; position: fixed; top: 64px; left: 0; bottom: 0; width: var(--sidebar); background: var(--bg); z-index: 30; border-right: 1px solid var(--border); }
     nav.open { display: flex; }
+    .backdrop { display: block; position: fixed; inset: 0; z-index: 25; background: #0006; border: none; border-radius: 0; padding: 0; }
     main { padding: 1rem; }
   }
 </style>

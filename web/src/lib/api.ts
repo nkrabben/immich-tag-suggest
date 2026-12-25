@@ -59,6 +59,7 @@ export interface Tag extends TagCounts {
 }
 export interface Item {
   id: number; asset_id: string; owner_id: string; owner_name: string; writable: boolean; score: number;
+  server: string | null; // null = the main Immich server
   status: string; thumb: string; immich_url: string | null;
 }
 export interface Page {

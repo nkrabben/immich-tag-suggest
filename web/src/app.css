@@ -28,7 +28,7 @@ button:hover:not(:disabled) { border-color: var(--primary); }
 button:disabled { opacity: .5; cursor: default; }
 button.primary { background: var(--primary); color: var(--primary-fg); border-color: var(--primary); }
 button.danger { color: var(--bad); }
-select, input[type=text], input[type=password], input[type=number], input[type=search] {
+select, input[type=text], input[type=url], input[type=password], input[type=number], input[type=search] {
   background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: .4rem .6rem;
 }
 .card { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 1rem; }

@@ -145,6 +145,100 @@ def test_review_smoke(server, page):
     assert st["dry_run"]["queued"] > 0
 
 
+@pytest.fixture
+def phone(browser):
+    ctx = browser.new_context(viewport={"width": 390, "height": 780}, has_touch=True, is_mobile=True, device_scale_factor=2)
+    yield ctx.new_page()
+    ctx.close()
+
+
+def shot(page, name):
+    if SHOTS:
+        page.wait_for_timeout(400)
+        page.screenshot(path=str(SHOTS / f"{name}.png"))
+
+
+def test_phone_menu_and_review_dock(server, phone):
+    page = phone
+    page.goto(f"{server['base']}/review?tag={server['tag']}")
+    tiles = page.locator(".tile")
+    tiles.first.wait_for()
+    nav = page.locator("nav")
+    dock = page.locator(".dock")
+
+    # A tap outside closes the menu, and doesn't also select the photo under it.
+    page.get_by_label("Menu", exact=True).tap()
+    assert nav.is_visible()
+    shot(page, "phone-menu")
+    page.touchscreen.tap(350, 500)
+    nav.wait_for(state="hidden")
+    assert dock.count() == 0
+
+    tiles.nth(0).tap()
+    tiles.nth(1).tap()
+    assert dock.get_by_text("2 selected").is_visible()
+    shot(page, "phone-dock")
+    accept, reject = (dock.get_by_role("button", name=n) for n in ("Accept", "Reject"))
+    if accept.count() == 0:
+        accept = dock.get_by_role("button", name="Match")
+    boxes = [reject.bounding_box(), accept.bounding_box()]
+    assert all(b["height"] >= 48 and b["width"] >= 150 for b in boxes)  # easy thumb targets, side by side
+    assert abs(boxes[0]["y"] - boxes[1]["y"]) < 1
+    reject.tap()
+    assert settle(server, 2)["rejected"] == 2
+    assert dock.count() == 0
+    page.get_by_text("Rejected 2 photos").wait_for()
+    shot(page, "phone-undo")
+    page.locator(".snack").get_by_role("button", name="Undo").tap()
+    assert settle(server, 0)["rejected"] == 0
+
+    page.get_by_role("button", name="Fast mode").tap()
+    page.locator(".fast .big").wait_for()
+    shot(page, "phone-fast")
+    page.get_by_label("Next photo").tap()
+    page.locator(".fast").get_by_role("button", name="Reject").tap()
+    assert settle(server, 1)["rejected"] == 1
+    page.locator(".fast").get_by_role("button", name="Undo").tap()
+    assert settle(server, 0)["rejected"] == 0
+
+
+def test_phone_settings_connection_and_servers(server, phone, pg):
+    page = phone
+    page.goto(server["base"] + "/settings")
+    page.get_by_role("heading", name="Connection").wait_for()
+    page.get_by_role("button", name="Test connection").tap()
+    page.get_by_text("tags of Owner").wait_for()
+    page.get_by_text("photos with smart search data").wait_for()
+    page.get_by_label("Address you open in a browser").first.fill("https://photos.example")
+    page.locator("#connection").get_by_role("button", name="Save", exact=True).tap()
+    page.get_by_role("button", name="Reset address you open in a browser to default").wait_for()
+    assert server["http"].get("/api/settings").json()["env"]["immich_public_url"] == "https://photos.example"
+    page.locator("#connection").scroll_into_view_if_needed()
+    shot(page, "phone-connection")
+
+    # The same database stands in for a second server: no file checksums and no
+    # model name in it, so the app has to ask.
+    env = pg.env("world")
+    page.get_by_role("button", name="Add server").tap()
+    f = page.locator("#servers")
+    f.get_by_label("Name", exact=True).fill("Cabin")
+    f.get_by_label("Host").fill(env["DB_HOST"])
+    f.get_by_label("Port").fill(env["DB_PORT"])
+    f.get_by_label("Database").fill("world")
+    f.get_by_role("button", name="Save and test").tap()
+    f.get_by_text("Can't verify the CLIP model").wait_for()
+    f.scroll_into_view_if_needed()
+    shot(page, "phone-server")
+    f.get_by_role("button", name="It's the same model").tap()
+    f.get_by_text("confirmed by you").wait_for()
+    # Nothing sticks out sideways on a phone.
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    page.goto(server["base"] + "/tags")
+    page.get_by_text("How matching works").tap()
+    page.get_by_text("Averages the tag's photos").wait_for()
+    shot(page, "phone-strategies")
+
+
 def test_other_pages_render(server, page):
     base = server["base"]
     page.goto(base + "/")
@@ -176,7 +270,7 @@ def test_other_pages_render(server, page):
     cron = page.get_by_label("Cron expression")
     cron.fill("30 4 * * 1-5")
     page.get_by_text("Weekdays at 4:30 AM").wait_for()
-    page.get_by_role("button", name="Save").click()
+    page.get_by_role("button", name="Save", exact=True).first.click()
     page.get_by_text("Saved").wait_for()
     assert server["http"].get("/api/settings").json()["schedule_cron"] == "30 4 * * 1-5"
     assert page.get_by_label("Dry run: record decisions").is_disabled()  # forced by DRY_RUN

@@ -14,6 +14,7 @@
   let found = $state<ImmichTag[]>([]);
   let searching = $state(false);
 
+  const METHOD: Record<string, string> = { centroid: 'average look', logreg: 'learned boundary' };
   const active = $derived(tags.filter((t) => t.status === 'active'));
   const missing = $derived(tags.filter((t) => t.status === 'missing_in_immich'));
 
@@ -37,6 +38,13 @@
   }
 
   const patch = (t: Tag, body: Partial<Tag>) => act(() => api.patch(`/api/tags/${t.id}`, body));
+
+  // Scores of the two strategies aren't comparable (similarity vs. confidence),
+  // so a threshold set by hand for one is meaningless for the other.
+  function setMethod(t: Tag, method: string) {
+    if (t.threshold == null) return patch(t, { method });
+    return act(() => api.patch(`/api/tags/${t.id}`, { method, threshold: null }), 'Threshold set back to auto: the two strategies score differently');
+  }
 
   let timer: ReturnType<typeof setTimeout>;
   function search() {
@@ -98,6 +106,36 @@
 {/if}
 
 <h2>Tracked</h2>
+<details class="card how">
+  <summary>How matching works: average look or learned boundary?</summary>
+  <p>Immich turns every photo into a list of numbers that describes what's in it, so similar photos get similar
+    numbers. For each tag there are two ways to use them:</p>
+  <h3>Average look <span class="muted">(centroid)</span></h3>
+  <p>Averages the tag's photos into one “typical photo”, pushes it away from the average of the ones you rejected,
+    and suggests whatever is most similar to that.</p>
+  <ul>
+    <li>Works from 3 photos.</li>
+    <li>Best when the tag has one look: a particular dog, sunsets, receipts.</li>
+    <li>Weak when it has several. The average of beach, cabin and airport photos under <em>Holiday</em> resembles none of them.</li>
+    <li>Score: similarity to the typical photo. Unrelated photos can still score fairly high.</li>
+  </ul>
+  <h3>Learned boundary <span class="muted">(logistic regression)</span></h3>
+  <p>Compares the tag's photos with the ones you rejected and a random sample of untagged photos, and learns which
+    traits tell them apart. Each rejection counts three times as much as a random photo.</p>
+  <ul>
+    <li>Wants 20 or more photos. With fewer it latches onto coincidences.</li>
+    <li>Best for varied tags, and for look-alikes: it can learn that your cat isn't every cat.</li>
+    <li>Gains the most from rejections, so reject near misses instead of skipping them.</li>
+    <li>If many photos that belong to the tag are still untagged, some land in the “not this” sample and make it stricter.</li>
+    <li>Score: confidence from 0 to 1.</li>
+  </ul>
+  <h3>Which one?</h3>
+  <p><strong>Auto</strong> uses average look below 20 photos and learned boundary from 20 up. Change it only if a tag
+    does badly: try average look when a big tag misses obvious matches, learned boundary when a small tag keeps
+    suggesting the same wrong thing.</p>
+  <p><strong>Threshold</strong> is the lowest score that gets suggested. Auto picks one that would have found about 80%
+    of the photos already tagged. Raise it for fewer, surer suggestions. The two strategies' scores aren't on the same scale.</p>
+</details>
 {#if !active.length}<p class="muted">No tracked tags yet. Add one above.</p>{/if}
 <div class="tags">
   {#each active as t (t.id)}
@@ -113,13 +151,13 @@
         <dt>Accept rate</dt><dd>{t.accept_rate == null ? '—' : `${Math.round(t.accept_rate * 100)}%`}</dd>
         <dt>Last trained</dt><dd>{fmtTime(t.last_trained_at)}</dd>
         <dt>CV recall</dt><dd>{t.last_run?.cv_recall == null ? '—' : `${Math.round(t.last_run.cv_recall * 100)}%`}
-          {#if t.last_run?.method}<span class="muted">({t.last_run.method})</span>{/if}</dd>
+          {#if t.last_run?.method}<span class="muted">({METHOD[t.last_run.method] ?? t.last_run.method})</span>{/if}</dd>
       </dl>
       {#if t.last_run?.error_text}<p class="warn">{t.last_run.error_text}</p>{/if}
       <div class="controls">
         <label>Method
-          <select value={t.method} onchange={(e) => patch(t, { method: e.currentTarget.value })}>
-            <option value="auto">Auto</option><option value="centroid">Centroid</option><option value="logreg">Logistic regression</option>
+          <select value={t.method} onchange={(e) => setMethod(t, e.currentTarget.value)}>
+            <option value="auto">Auto</option><option value="centroid">Average look</option><option value="logreg">Learned boundary</option>
           </select>
         </label>
         <label>Threshold
@@ -184,6 +222,11 @@
   .found { list-style: none; padding: 0; margin: .75rem 0 0; max-height: 300px; overflow: auto; }
   .found li { padding: .35rem 0; border-bottom: 1px solid var(--border); }
   .right { text-align: right; }
+  .how { margin-bottom: 1rem; max-width: 48rem; }
+  .how summary { cursor: pointer; font-weight: 500; }
+  .how h3 { font-size: 1rem; margin: 1rem 0 .25rem; }
+  .how p, .how ul { margin: .4rem 0; line-height: 1.5; }
+  .how ul { padding-left: 1.2rem; }
   .tags { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 1rem; }
   .tag h3 { margin: 0; font-size: 1.05rem; }
   .tag.disabled { opacity: .65; }

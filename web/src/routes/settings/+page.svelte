@@ -2,8 +2,10 @@
   import { onMount } from 'svelte';
   import { api, fmtTime } from '$lib/api';
   import { refreshStatus, toast } from '$lib/stores.svelte';
+  import Connection from '$lib/Connection.svelte';
+  import Servers from '$lib/Servers.svelte';
 
-  type Settings = { schedule_cron: string; show_suggested_in_immich: boolean; auto_track_min_photos: number | null;
+  type Settings = { schedule_cron: string; timezone: string | null; show_suggested_in_immich: boolean; auto_track_min_photos: number | null;
     dry_run: boolean; exclude_tags: { id: string; name: string }[]; env: { dry_run_forced: boolean; immich_url: string; immich_public_url: string; api_key_set: boolean } };
   type PW = { id: number; kind: string; tag_name: string | null; immich_tag_id: string; asset_id: string; created_at: string };
   type Preview = { valid: boolean; error: string | null; description: string | null; next: string[] };
@@ -14,6 +16,7 @@
   let preview = $state<Preview | null>(null);
   let autoOn = $state(false);
   let autoN = $state(20);
+  const zones = Intl.supportedValuesOf?.('timeZone') ?? [];
   let askQueue = $state(false); // Apply/Discard prompt when turning dry run off
   let busy = $state(false);
   // Exclude-tag picker
@@ -96,6 +99,13 @@
           <span class="muted">· next: {preview.next.map((t) => fmtTime(t)).join(', ')}</span></p>
       {:else}<p class="err">{preview.error}</p>{/if}
     {/if}
+    <label class="row">Timezone
+      <select value={st.timezone ?? ''} disabled={busy} onchange={(e) => save({ timezone: e.currentTarget.value || null })}>
+        <option value="">Server default (TZ)</option>
+        {#if st.timezone && !zones.includes(st.timezone)}<option>{st.timezone}</option>{/if}
+        {#each zones as z}<option>{z}</option>{/each}
+      </select>
+    </label>
     <p class="muted small">Cron format: minute hour day-of-month month day-of-week. Example: <code>0 3 * * *</code> runs every day at 3 AM.</p>
   </section>
 
@@ -147,10 +157,12 @@
       Dry run: record decisions, but don't change anything in Immich
     </label>
     {#if st.env.dry_run_forced}
-      <p class="muted small">Forced on by the <code>DRY_RUN</code> environment variable. Set <code>DRY_RUN=false</code> and restart to allow turning it off.</p>
+      <p class="muted small">Locked on by <code>DRY_RUN=true</code> in <code>.env</code>. Remove that line and run <code>docker compose up -d</code> to unlock this switch.</p>
     {/if}
-    <p class="muted small">Immich: {st.env.immich_url} · API key {st.env.api_key_set ? 'set' : 'missing'}</p>
   </section>
+
+  <Connection />
+  <Servers />
 {/if}
 
 {#if askQueue}
