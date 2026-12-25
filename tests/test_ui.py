@@ -99,7 +99,7 @@ def test_review_smoke(server, page):
     tiles.first.wait_for()
     pending = counts(server)["pending"]
     assert tiles.count() == min(pending, 200)
-    assert page.locator("[data-banner=dry_run]").is_visible()
+    assert page.get_by_role("link", name="Dry run").is_visible()
     if SHOTS:
         page.wait_for_timeout(500)
         page.screenshot(path=str(SHOTS / "review.png"))
@@ -158,7 +158,7 @@ def shot(page, name):
         page.screenshot(path=str(SHOTS / f"{name}.png"))
 
 
-def test_phone_menu_and_review_dock(server, phone):
+def test_phone_tabs_and_review_dock(server, phone):
     page = phone
     page.goto(f"{server['base']}/review?tag={server['tag']}")
     tiles = page.locator(".tile")
@@ -166,13 +166,10 @@ def test_phone_menu_and_review_dock(server, phone):
     nav = page.locator("nav")
     dock = page.locator(".dock")
 
-    # A tap outside closes the menu, and doesn't also select the photo under it.
-    page.get_by_label("Menu", exact=True).tap()
-    assert nav.is_visible()
-    shot(page, "phone-menu")
-    page.touchscreen.tap(350, 500)
-    nav.wait_for(state="hidden")
-    assert dock.count() == 0
+    # The four jobs are always one tap away, below everything docked at the bottom.
+    assert nav.get_by_role("link").count() == 4 and nav.bounding_box()["y"] > 700
+    assert tiles.first.bounding_box()["y"] < 330  # photos start in the top half
+    shot(page, "phone-review")
 
     tiles.nth(0).tap()
     tiles.nth(1).tap()
@@ -181,6 +178,8 @@ def test_phone_menu_and_review_dock(server, phone):
     accept, reject = (dock.get_by_role("button", name=n) for n in ("Accept", "Reject"))
     if accept.count() == 0:
         accept = dock.get_by_role("button", name="Match")
+    d, n = dock.bounding_box(), nav.bounding_box()
+    assert d["y"] + d["height"] <= n["y"] + 1
     boxes = [reject.bounding_box(), accept.bounding_box()]
     assert all(b["height"] >= 48 and b["width"] >= 150 for b in boxes)  # easy thumb targets, side by side
     assert abs(boxes[0]["y"] - boxes[1]["y"]) < 1
@@ -240,6 +239,8 @@ def test_grid_never_crops_and_large_view_is_about_one_photo(server, phone):
 def test_phone_settings_connection_and_servers(server, phone, pg):
     page = phone
     page.goto(server["base"] + "/settings")
+    shot(page, "phone-settings")
+    page.get_by_role("link", name="Connection and login").tap()
     page.get_by_role("heading", name="Connection").wait_for()
     page.get_by_role("button", name="Test connection").tap()
     page.get_by_text("tags of Owner").wait_for()
@@ -254,6 +255,7 @@ def test_phone_settings_connection_and_servers(server, phone, pg):
     # The same database stands in for a second server: no file checksums and no
     # model name in it, so the app has to ask.
     env = pg.env("world")
+    page.goto(server["base"] + "/settings/servers")
     page.get_by_role("button", name="Add server").tap()
     f = page.locator("#servers")
     f.get_by_label("Name", exact=True).fill("Cabin")
@@ -274,23 +276,43 @@ def test_phone_settings_connection_and_servers(server, phone, pg):
     shot(page, "phone-strategies")
 
 
-def test_other_pages_render(server, page):
+def test_no_page_is_wider_than_a_phone(server, phone, world):
+    page = phone
+    for path in ("", "sort", "review", "tags", f"tags/{world.tags['Dog']}", "runs", "runs/1", "settings", "settings/sorting", "settings/schedule",
+                 "settings/suggestions", "settings/safety", "settings/connection", "settings/servers"):
+        page.goto(f"{server['base']}/{path}")
+        page.wait_for_load_state("networkidle")
+        shot(page, "p-" + (path.replace("/", "-")[:14] or "home"))
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"), path
+
+
+def test_other_pages_render(server, page, world):
     base = server["base"]
     page.goto(base + "/")
-    page.get_by_role("button", name="Run all").wait_for()
-    assert page.get_by_text("Pending suggestions").is_visible()
+    jobs = page.get_by_test_id("jobs")
+    jobs.get_by_text("Set up sorting").wait_for()
+    assert jobs.get_by_text("Review matches").is_visible()
     assert page.get_by_text("Runs only when you start one").is_visible()  # no nightly tags yet
-    run_sel = page.get_by_role("button", name="Run selected")
-    assert run_sel.is_disabled()
-    page.get_by_label("Select Dog").check()
-    run_sel.click()
+    if SHOTS:
+        page.screenshot(path=str(SHOTS / "dashboard.png"))
+    page.goto(base + "/runs")
+    page.locator("summary").click()
+    page.get_by_label("Dog").check()
+    page.get_by_role("button", name="New photos").click()
     page.get_by_text("Run started for 1 tag").wait_for()
     runs = server["http"].get("/api/runs").json()["items"]
     assert runs[0]["tag_names"] == ["Dog"] and runs[0]["trigger"] == "manual"
+
+    # Tags: a tree with one page per tag.
     page.goto(base + "/tags")
-    page.get_by_text("New tags found in Immich").wait_for()
-    assert page.get_by_role("heading", name="Dog").is_visible()
-    page.get_by_label("Nightly (include in scheduled runs)").check()
+    page.get_by_role("button", name="Show tags in Animals").click()
+    page.get_by_role("button", name="Track Animals/Cat").click()
+    page.get_by_text("Tracking Animals/Cat").wait_for()
+    page.get_by_role("button", name="Tracked 2").click()
+    page.get_by_role("link", name="Dog", exact=False).first.wait_for()
+    page.goto(f"{base}/tags/{world.tags['Dog']}")
+    page.get_by_role("heading", name="Dog").wait_for()
+    page.get_by_label("Nightly").check()
     for _ in range(50):
         if server["http"].get("/api/status").json()["nightly_tags"] == 1:
             break
@@ -299,17 +321,18 @@ def test_other_pages_render(server, page):
     page.goto(base + "/runs")
     page.locator("table a").first.click()
     page.get_by_text("Per tag").wait_for()
-    page.goto(base + "/settings")
-    page.get_by_text("Queued changes").wait_for()
+    page.goto(base + "/settings/schedule")
     page.get_by_text("Every day at 3 AM").wait_for()
-    cron = page.get_by_label("Cron expression")
-    cron.fill("30 4 * * 1-5")
+    page.get_by_label("Cron expression").fill("30 4 * * 1-5")
     page.get_by_text("Weekdays at 4:30 AM").wait_for()
-    page.get_by_role("button", name="Save", exact=True).first.click()
+    page.get_by_role("button", name="Save", exact=True).click()
     page.get_by_text("Saved").wait_for()
     assert server["http"].get("/api/settings").json()["schedule_cron"] == "30 4 * * 1-5"
+    page.goto(base + "/settings/safety")
+    page.get_by_text("Queued changes").wait_for()
     assert page.get_by_label("Dry run: record decisions").is_disabled()  # forced by DRY_RUN
     # Exclude a tag: search, pick, then remove it again.
+    page.goto(base + "/settings/suggestions")
     page.get_by_label("Add excluded tag").fill("Anim")
     page.locator(".found").get_by_role("button", name="Animals", exact=True).click()
     page.get_by_role("button", name="Remove Animals").wait_for()
@@ -317,10 +340,3 @@ def test_other_pages_render(server, page):
     page.get_by_role("button", name="Remove Animals").click()
     page.get_by_role("button", name="Remove Animals").wait_for(state="detached")
     assert server["http"].get("/api/settings").json()["exclude_tags"] == []
-    if SHOTS:
-        page.screenshot(path=str(SHOTS / "settings.png"))
-    if SHOTS:
-        page.goto(base + "/")
-        page.get_by_role("button", name="Run all").wait_for()
-        page.get_by_label("Select Dog").check()
-        page.screenshot(path=str(SHOTS / "dashboard.png"))

@@ -21,6 +21,7 @@
   let anchor = $state<number | null>(null); // index for shift-click ranges
   let cursor = $state(0); // keyboard focus index
   let fast = $state(false);
+  let options = $state(false);
 
   // Display prefs, remembered per browser.
   let showScore = $state(localStorage.getItem('review.score') !== '0');
@@ -316,25 +317,33 @@
 
 <div class="top row">
   <h1>Review</h1>
+  <span class="muted progress" data-testid="progress">{reviewed} of {total} reviewed</span>
+</div>
+<div class="tools">
   {#if tags.length}
     <select aria-label="Tag" value={tagId} onchange={(e) => pickTag(Number(e.currentTarget.value))}>
       {#each tags as t}<option value={t.id}>{t.name} ({t.pending})</option>{/each}
     </select>
-    <select aria-label="Owner" bind:value={owner} onchange={reset}>
-      <option value="all">All owners</option>
-      <option value="mine">Mine</option>
-      {#each owners.filter((o) => !o.mine) as o}<option value={o.id}>{o.name}</option>{/each}
-    </select>
   {/if}
-  <div class="spacer"></div>
-  <span class="muted progress" data-testid="progress">{reviewed} of {total} reviewed</span>
-  <label class="muted"><input type="checkbox" bind:checked={showScore} /> Scores</label>
-  <label class="muted"><input type="checkbox" bind:checked={showOwner} /> Owners</label>
-  <button onclick={() => (fast = true)} disabled={!items.length} title="One photo at a time (F)">Fast mode</button>
+  <button onclick={() => (fast = true)} disabled={!items.length} aria-label="Fast mode" title="One photo at a time (F)">Fast</button>
+  <button aria-expanded={options} onclick={() => (options = !options)}>Options{owner !== 'all' ? ' •' : ''}</button>
 </div>
+{#if options}
+  <div class="card options">
+    <label>Photos by
+      <select aria-label="Owner" bind:value={owner} onchange={reset}>
+        <option value="all">Everyone</option>
+        <option value="mine">Me</option>
+        {#each owners.filter((o) => !o.mine) as o}<option value={o.id}>{o.name}</option>{/each}
+      </select>
+    </label>
+    <label><input type="checkbox" bind:checked={showScore} /> Show scores</label>
+    <label><input type="checkbox" bind:checked={showOwner} /> Show whose photo it is</label>
+  </div>
+{/if}
 
 {#if !tags.length && !loading}
-  <div class="card empty">No tracked tags yet. <a href="/tags">Track a tag</a>, then run a scan from the <a href="/">dashboard</a>.</div>
+  <div class="card empty">No tracked tags yet. <a href="/tags">Track a tag</a>, then <a href="/runs">start a run</a>.</div>
 {:else}
   <p class="muted hint keys">
     Click to select, shift-click for a range, double-click to view large. <kbd>A</kbd> accept · <kbd>R</kbd> reject · <kbd>O</kbd> open in Immich ·
@@ -429,9 +438,14 @@
 
 <style>
   .top h1 { margin: 0; }
-  .top { margin-bottom: .75rem; }
+  .top { margin-bottom: .6rem; }
+  .tools { display: flex; gap: .5rem; margin-bottom: .6rem; }
+  .tools select { flex: 0 1 22rem; min-width: 0; }
+  .tools button { flex: none; }
+  .options { display: flex; flex-wrap: wrap; gap: .5rem 1.5rem; margin-bottom: .6rem; padding: .75rem 1rem; }
+  .options label { display: flex; align-items: center; gap: .5rem; min-height: 40px; }
   .progress { font-variant-numeric: tabular-nums; }
-  .hint { font-size: .8rem; margin: 0 0 .5rem; min-height: 2.4rem; display: flex; align-items: center; flex-wrap: wrap; gap: .25rem; }
+  .hint { font-size: .8rem; margin: 0 0 .5rem; display: flex; align-items: center; flex-wrap: wrap; gap: .25rem; }
   .hint.touch { display: none; }
   /* Selection dock: the two decisions get the room, everything else is a text link above them. */
   .dock, .snack {
@@ -501,11 +515,12 @@
   .step:disabled { visibility: hidden; }
   @media (max-width: 800px) {
     .grid { --h: 110px; }
-    .dock { left: 0; right: 0; bottom: 0; transform: none; width: auto; border-radius: 18px 18px 0 0; border-width: 1px 0 0;
-      padding-bottom: calc(.75rem + env(safe-area-inset-bottom)); }
-    .snack { left: 50%; }
+    .dock { left: 0; right: 0; bottom: var(--tabs); transform: none; width: auto; border-radius: 18px 18px 0 0; border-width: 1px 0 0;
+      padding-bottom: .75rem; }
+    .snack { left: 50%; bottom: calc(var(--tabs) + .75rem); }
     .sentinel { padding-bottom: 8rem; } /* the dock never hides the last row */
   }
+  @media (max-width: 800px) { .tools select { flex: 1; } .hint.keys { display: none; } .hint.touch { display: flex; } }
   @media (hover: none) {
     kbd, .hint.keys { display: none; }
     .hint.touch { display: flex; }

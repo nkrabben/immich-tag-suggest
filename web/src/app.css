@@ -4,6 +4,7 @@
   --primary: #4250af; --primary-fg: #ffffff; --primary-soft: #e6e9fb;
   --ok: #1e8e3e; --bad: #c5221f; --warn: #b26a00; --info: #4250af;
   --radius: 14px; --sidebar: 240px;
+  --tabs: 0px; /* height of the phone's tab bar; things docked to the bottom sit above it */
   font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
   color: var(--text); background: var(--bg);
 }
@@ -14,6 +15,7 @@
     --ok: #81c995; --bad: #f28b82; --warn: #fdd663; --info: #adcbfa;
   }
 }
+@media (max-width: 800px) { :root { --tabs: calc(58px + env(safe-area-inset-bottom)); } }
 * { box-sizing: border-box; }
 body { margin: 0; }
 a { color: var(--primary); }
@@ -33,6 +35,22 @@ select, input[type=text], input[type=url], input[type=password], input[type=numb
 }
 .card { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 1rem; }
 .muted { color: var(--muted); }
+.small { font-size: .85rem; }
+.err { color: var(--bad); }
+/* A tappable list of places to go. */
+.links { padding: 0; overflow: hidden; }
+.links > a { display: flex; align-items: center; gap: .75rem; min-height: 60px; padding: .6rem 1rem; color: var(--text); text-decoration: none; }
+.links > a + a { border-top: 1px solid var(--border); }
+.links > a:hover { background: var(--panel); }
+.links > a > :first-child { flex: 1; min-width: 0; }
+.links > a::after { content: '›'; color: var(--muted); font-size: 1.3rem; }
+.links b { font-size: 1.1rem; font-variant-numeric: tabular-nums; }
+.scroll-x { overflow-x: auto; }
+.back { display: inline-block; margin-bottom: .5rem; text-decoration: none; }
+/* Two or more choices of view, one active. */
+.seg { display: inline-flex; background: var(--panel); border-radius: 999px; padding: 3px; }
+.seg > * { border: none; background: none; border-radius: 999px; padding: .4rem 1rem; min-height: 38px; color: var(--text); text-decoration: none; }
+.seg > .on { background: var(--card); color: var(--primary); font-weight: 600; box-shadow: 0 1px 3px #0003; }
 .row { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; }
 .spacer { flex: 1; }
 table { width: 100%; border-collapse: collapse; }

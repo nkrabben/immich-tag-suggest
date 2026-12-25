@@ -35,7 +35,6 @@ def test_sort_flow(server, page, world):  # noqa: F811
     assert boxes.get_by_role("checkbox").count() == 4  # Outer has no options of its own
     for c in ("Subject", "Place"):
         boxes.get_by_role("checkbox", name=c, exact=True).check()
-    assert page.locator("#sorting h2").bounding_box()["y"] < 400  # the link lands on the card
     shot("sort-setup.png")
     page.locator("#sorting").get_by_role("button", name="Save").click()
     page.get_by_text("Saved").wait_for()

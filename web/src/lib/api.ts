@@ -57,6 +57,11 @@ export interface Tag extends TagCounts {
   positive_count: number; negative_count: number; last_trained_at: string | null;
   last_run: { method: string | null; threshold_used: number | null; cv_recall: number | null; error_text: string | null } | null;
 }
+/** Any Immich tag of the owner's (GET /api/tags/tree). */
+export interface TreeTag {
+  id: string; name: string; short: string; parent_id: string | null; photo_count: number;
+  tracked: Tag | null; discovered: 'new' | 'tracked' | 'ignored' | null;
+}
 export interface Item {
   id: number; asset_id: string; owner_id: string; owner_name: string; writable: boolean; score: number;
   server: string | null; // null = the main Immich server

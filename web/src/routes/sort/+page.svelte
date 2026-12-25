@@ -148,7 +148,7 @@
   {#if info?.configured}<span class="muted" data-testid="left">{info.tag} · {left} of {info.total} left</span>{/if}
   <div class="spacer"></div>
   {#if last}<button onclick={undo} disabled={saving}>Undo</button>{/if}
-  <a class="muted" href="/settings#sorting">Set up</a>
+  <a class="muted" href="/settings/sorting">Set up</a>
 </div>
 
 {#if err}
@@ -158,7 +158,7 @@
 {:else if info && !info.configured}
   <div class="card empty">
     <p>Choose which photos to sort, and the categories to sort them into.</p>
-    <a href="/settings#sorting">Set up sorting</a>
+    <a href="/settings/sorting">Set up sorting</a>
   </div>
 {:else if !cur}
   <div class="card empty">
@@ -252,6 +252,6 @@
   @media (max-width: 800px) {
     .sorter { grid-template-columns: minmax(0, 1fr); gap: .75rem; }
     .photo { height: 38vh; min-height: 180px; position: static; }
-    .bar { left: 0; }
+    .bar { left: 0; bottom: var(--tabs); padding-bottom: .75rem; }
   }
 </style>

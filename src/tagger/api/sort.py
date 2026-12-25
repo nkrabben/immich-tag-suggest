@@ -96,6 +96,21 @@ def photos(cursor: str | None = None, limit: int = 40, ctx: Ctx = Depends(get_ct
         }
 
 
+@router.get("/left")
+def left(ctx: Ctx = Depends(get_ctx)) -> dict:
+    """How much there is to sort, for Home. A broken setup is reported, not raised."""
+    with ctx.sessions.begin() as s, ctx.provider.db() as db:
+        owner = ctx.tag_owner(s)
+        try:
+            found = categories.setup(s, db, owner)
+        except SortError as e:
+            return {"configured": True, "tag": None, "left": 0, "problem": str(e)}
+        if found is None:
+            return {"configured": False}
+        return {"configured": True, "tag": found[0].value, "problem": None,
+                "left": len(categories.library(s, db, owner, *found).photos)}
+
+
 class Save(BaseModel):
     asset_id: str
     choices: dict[str, str | None]  # category -> tag, null = none fits

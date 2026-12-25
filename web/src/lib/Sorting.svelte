@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, tick } from 'svelte';
+  import { onMount } from 'svelte';
   import { api } from '$lib/api';
   import { toast } from '$lib/stores.svelte';
 
@@ -12,7 +12,6 @@
   let cats = $state<string[]>([]);
   let q = $state('');
   let busy = $state(false);
-  let el = $state<HTMLElement>();
 
   // The tag being sorted is never an option, so a parent with only that one drops out.
   const parents = $derived((st?.tags ?? [])
@@ -57,13 +56,10 @@
     } catch (e: any) {
       err = e.message;
     }
-    // This card loads after the page, too late for the browser's own jump to #sorting.
-    await tick();
-    if (location.hash === '#sorting') el?.scrollIntoView();
   });
 </script>
 
-<section class="card" id="sorting" bind:this={el}>
+<section class="card" id="sorting">
   <h2>Sorting</h2>
   <p class="muted small">The <a href="/sort">Sort</a> page goes through every photo of yours with one tag, and asks for one tag from each category.</p>
   {#if err}<p class="err">{err}</p>{/if}
@@ -92,7 +88,7 @@
 </section>
 
 <style>
-  section { margin-bottom: 1rem; scroll-margin-top: 5rem; }
+  section { margin-bottom: 1rem; }
   h2 { margin-top: 0; }
   h3 { font-size: 1rem; margin: 1rem 0 .4rem; }
   .small { font-size: .85rem; }

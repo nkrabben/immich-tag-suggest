@@ -57,6 +57,27 @@ def list_tags(ctx: Ctx = Depends(get_ctx)) -> list[dict]:
         return [tag_json(t, counts, _last_stat(s, t.id)) for t in tags]
 
 
+@router.get("/tags/tree")
+def tree(ctx: Ctx = Depends(get_ctx)) -> list[dict]:
+    """Every Immich tag of the owner's, with its tracking state."""
+    with ctx.sessions.begin() as s:
+        owner = ctx.tag_owner(s)
+        counts = counts_by_status(s)
+        tracked = {t.immich_tag_id: tag_json(t, counts, _last_stat(s, t.id))
+                   for t in s.scalars(select(TrackedTag).where(TrackedTag.status == "active"))}
+        found = dict(s.execute(select(DiscoveredTag.immich_tag_id, DiscoveredTag.status)).all())
+    with ctx.provider.db() as db:
+        tags = db.owner_tags(owner)
+    live = {t.id: t for t in tags}
+
+    def short(t) -> str:
+        return t.value.removeprefix(live[t.parent_id].value + "/") if t.parent_id in live else t.value
+
+    return [{"id": t.id, "name": t.value, "short": short(t), "parent_id": t.parent_id if t.parent_id in live else None,
+             "photo_count": t.photo_count, "tracked": tracked.get(t.id),
+             "discovered": found.get(t.id)} for t in tags]
+
+
 class Track(BaseModel):
     immich_tag_id: str
 
