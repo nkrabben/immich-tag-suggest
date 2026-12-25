@@ -36,10 +36,19 @@ def test_sort_flow(server, page, world):  # noqa: F811
     page.goto(f"{server['base']}/sort")
     page.get_by_role("link", name="Set up sorting").click()
     page.get_by_label("Sort photos tagged").select_option(world.tags["Inbox"])
+    page.get_by_role("button", name="Choose categories").click()
     boxes = page.get_by_role("group", name="Categories")
     assert boxes.get_by_role("checkbox").count() == 4  # Outer has no options of its own
     for c in ("Subject", "Place"):
         boxes.get_by_role("checkbox", name=c, exact=True).check()
+    shot("sort-drop.png")
+    page.get_by_role("heading", name="Sorting").click()  # a tap elsewhere closes the list
+    assert boxes.count() == 0
+    # In the order ticked, until moved.
+    order = page.locator(".order li .grow")
+    assert order.all_inner_texts() == ["Subject", "Place"]
+    page.get_by_role("button", name="Move Place up").click()
+    assert order.all_inner_texts() == ["Place", "Subject"]
     shot("sort-setup.png")
     page.locator("#sorting").get_by_role("button", name="Save").click()
     page.get_by_text("Saved").wait_for()

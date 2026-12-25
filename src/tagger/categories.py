@@ -441,9 +441,9 @@ def mistakes(s: Session, db: ImmichDB, owner: str, cat: Category) -> list[Mistak
     sure = z[i, best] - z[i, order[:, 1]] >= model.margin
     typical = np.einsum("ij,ij->i", mat[[row[a] for a in assets]], model.centroids[best]) >= model.typical[best]
 
-    settled = set(s.execute(select(TagKeep.asset_id, TagKeep.immich_tag_id)).tuples())
-    settled |= set(s.execute(select(PendingWrite.asset_id, PendingWrite.immich_tag_id)
-                             .where(PendingWrite.status == "queued")).tuples())
+    settled = {(a, t) for a, t in s.execute(select(TagKeep.asset_id, TagKeep.immich_tag_id))}
+    settled |= {(a, t) for a, t in s.execute(select(PendingWrite.asset_id, PendingWrite.immich_tag_id)
+                                             .where(PendingWrite.status == "queued"))}
     out = [Mistake(assets[k], single[assets[k]], [model.tags[j] for j in order[k] if j != has[k]][:TOP_N],
                    float(z[k, best[k]] - z[k, has[k]]))
            for k in np.flatnonzero((best != has) & sure & typical)

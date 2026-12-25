@@ -49,7 +49,7 @@ select, input[type=text], input[type=url], input[type=password], input[type=numb
 .back { display: inline-block; margin-bottom: .5rem; text-decoration: none; }
 /* Two or more choices of view, one active. */
 .seg { display: inline-flex; background: var(--panel); border-radius: 999px; padding: 3px; }
-.seg > * { border: none; background: none; border-radius: 999px; padding: .4rem 1rem; min-height: 38px; color: var(--text); text-decoration: none; }
+.seg > * { display: inline-flex; align-items: center; border: none; background: none; border-radius: 999px; padding: .4rem 1rem; min-height: 38px; color: var(--text); text-decoration: none; }
 .seg > .on { background: var(--card); color: var(--primary); font-weight: 600; box-shadow: 0 1px 3px #0003; }
 .row { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; }
 .spacer { flex: 1; }

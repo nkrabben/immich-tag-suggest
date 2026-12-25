@@ -162,10 +162,10 @@
   .chip.on { background: var(--primary); color: var(--primary-fg); border-color: var(--primary); font-weight: 600; }
   .text { border: none; background: none; color: var(--primary); padding: .5rem .5rem .5rem 0; }
   .bar {
-    position: fixed; z-index: 15; left: var(--sidebar); right: 0; bottom: 0; display: grid; grid-template-columns: 1fr 1fr; gap: .6rem;
+    position: fixed; z-index: 15; left: var(--sidebar); right: 0; bottom: 0; display: grid; grid-template-columns: 2fr 3fr; gap: .6rem;
     padding: .75rem 1rem; background: var(--card); border-top: 1px solid var(--border);
   }
-  .bar button { min-height: 52px; border-radius: 14px; font-size: 1.05rem; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .bar button { min-height: 52px; border-radius: 14px; padding: .3rem .6rem; font-weight: 600; line-height: 1.2; overflow-wrap: anywhere; }
   @media (max-width: 800px) {
     .checker { grid-template-columns: minmax(0, 1fr); gap: .75rem; }
     .photo { height: 38vh; min-height: 180px; }

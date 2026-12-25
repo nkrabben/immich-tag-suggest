@@ -13,6 +13,8 @@
   let group = $state(true);
   let q = $state('');
   let busy = $state(false);
+  let open = $state(false);
+  let drop = $state<HTMLElement>();
 
   // The tag being sorted is never an option, so a parent with only that one drops out.
   const parents = $derived((st?.tags ?? [])
@@ -40,11 +42,17 @@
     }
   }
 
-  // Kept in list order, which is the order Sort asks in.
+  const name = (id: string) => st?.tags.find((t) => t.id === id)?.name ?? '';
+
+  // Ticking adds to the end of the order; unticking takes it out.
   function toggle(id: string) {
-    const on = new Set(cats);
-    on.has(id) ? on.delete(id) : on.add(id);
-    cats = (st?.tags ?? []).filter((t) => on.has(t.id)).map((t) => t.id);
+    cats = cats.includes(id) ? cats.filter((c) => c !== id) : [...cats, id];
+  }
+
+  function move(i: number, d: number) {
+    const c = [...cats];
+    [c[i], c[i + d]] = [c[i + d], c[i]];
+    cats = c;
   }
 
   function preview(t: T): string {
@@ -61,6 +69,9 @@
   });
 </script>
 
+<svelte:window onpointerdown={(e) => { if (open && !drop?.contains(e.target as Node)) open = false; }}
+  onkeydown={(e) => { if (e.key === 'Escape') open = false; }} />
+
 <section class="card" id="sorting">
   <h2>Sorting</h2>
   <p class="muted small">The <a href="/sort">Sort</a> page goes through every photo of yours with one tag, and asks for one tag from each category.</p>
@@ -74,17 +85,38 @@
     </label>
     <p class="muted small">Its child tags count too. This tag is never removed from a photo; the app remembers which are done.</p>
 
-    <h3 id="cats-label">Categories {#if cats.length}<span class="muted small">{cats.length} selected</span>{/if}</h3>
-    {#if parents.length > 8}<input type="search" placeholder="Search…" aria-label="Search categories" bind:value={q} />{/if}
-    <div class="list" role="group" aria-labelledby="cats-label">
-      {#each shown as t (t.id)}
-        <label class="cat">
-          <input type="checkbox" checked={cats.includes(t.id)} disabled={busy} onchange={() => toggle(t.id)} aria-label={t.name} />
-          <span>{t.name}<br /><span class="muted small">{preview(t) || 'No tags to choose from'}</span></span>
-        </label>
-      {:else}<p class="muted small">{q ? 'No match' : 'No parent tags in Immich yet'}</p>{/each}
+    <h3>Categories, in the order you're asked</h3>
+    {#if cats.length}
+      <ol class="order">
+        {#each cats as c, i (c)}
+          <li>
+            <span class="num">{i + 1}</span><span class="grow">{name(c)}</span>
+            <button class="mini" aria-label="Move {name(c)} up" disabled={busy || i === 0} onclick={() => move(i, -1)}>↑</button>
+            <button class="mini" aria-label="Move {name(c)} down" disabled={busy || i === cats.length - 1} onclick={() => move(i, 1)}>↓</button>
+            <button class="mini" aria-label="Remove {name(c)}" disabled={busy} onclick={() => toggle(c)}>×</button>
+          </li>
+        {/each}
+      </ol>
+    {/if}
+    <div class="drop" bind:this={drop}>
+      <button class="opener" type="button" aria-expanded={open} disabled={busy} onclick={() => (open = !open)}>
+        <span>{cats.length ? 'Add or remove categories' : 'Choose categories'}</span><span aria-hidden="true">{open ? '▴' : '▾'}</span></button>
+      {#if open}
+        <div class="menu">
+          {#if parents.length > 8}<input type="search" placeholder="Search…" aria-label="Search categories" bind:value={q} />{/if}
+          <div class="list" role="group" aria-label="Categories">
+            {#each shown as t (t.id)}
+              <label class="cat">
+                <input type="checkbox" checked={cats.includes(t.id)} disabled={busy} onchange={() => toggle(t.id)} aria-label={t.name} />
+                <span>{t.name}<br /><span class="muted small">{preview(t) || 'No tags to choose from'}</span></span>
+              </label>
+            {:else}<p class="muted small">{q ? 'No match' : 'No parent tags in Immich yet'}</p>{/each}
+          </div>
+          <button class="done" type="button" onclick={() => (open = false)}>Done</button>
+        </div>
+      {/if}
     </div>
-    <p class="muted small">Each category offers only the tags directly under it. A tag that has tags of its own isn't offered; it's listed here as its own category.</p>
+    <p class="muted small">Each category offers only the tags directly under it. A tag that has tags of its own isn't offered; it's its own category in the list.</p>
     <label class="cat"><input type="checkbox" bind:checked={group} disabled={busy} aria-label="Sort similar shots together" />
       <span>Sort similar shots together<br /><span class="muted small">Near-identical photos taken within 10 minutes of each other. You can leave any out.</span></span></label>
     <div class="row"><button class="primary" disabled={busy || !changed} onclick={save}>Save</button></div>
@@ -99,7 +131,18 @@
   .err { color: var(--bad); }
   .field { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
   select { max-width: 100%; }
-  .list { max-height: 50vh; overflow: auto; margin: .4rem 0; }
+  .order { list-style: none; margin: 0 0 .6rem; padding: 0; max-width: 28rem; }
+  .order li { display: flex; align-items: center; gap: .3rem; min-height: 48px; border-bottom: 1px solid var(--border); }
+  .num { width: 1.4rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .grow { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .mini { min-width: 42px; min-height: 42px; padding: 0; }
+  .drop { max-width: 28rem; }
+  .opener { width: 100%; display: flex; justify-content: space-between; min-height: 44px; align-items: center; border-radius: 10px; }
+  .menu { margin-top: 4px; padding: .5rem .8rem; background: var(--card);
+    border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 6px 24px #0004; }
+  .menu input[type=search] { width: 100%; }
+  .list { max-height: 45vh; overflow: auto; margin: .3rem 0; }
+  .done { width: 100%; min-height: 44px; color: var(--primary); }
   .cat { display: flex; align-items: center; gap: .75rem; min-height: 48px; padding: .3rem 0; overflow-wrap: anywhere; }
   .cat input { width: 20px; height: 20px; flex: none; }
 </style>

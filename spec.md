@@ -439,7 +439,8 @@ docker-compose: service on Immich's network, a volume for /data
 Safety:
 - Never write SQL against Immich (enforced by the read-only role)
 - Never remove a real (non-/suggested) tag from a photo, except when the
-  user undoes their own accept within the undo window
+  user undoes their own accept within the undo window, or taps "Change to"
+  on that photo in Review → Mistakes
 - Never write to, or create tags for, any user other than the tag owner
 - Never write to Immich's media folder (mounted read-only)
 - Never read, score, or display hidden or trashed assets, or photos of
@@ -611,3 +612,19 @@ fixture embeddings), Playwright smoke test for Review.
   user does that by hand). Undo is the shared 30 s undo, and reverts only what
   the action added.
 - API: GET/PUT /api/sort/setup, GET /api/sort, POST /api/sort/save, /api/sort/undo.
+
+## Layout by job, and what came with it (user's request, 2026-12-25)
+- Four tabs (Home, Sort, Review, Tags); settings are sub-pages behind the gear.
+- Sort groups: own photos in time order join the open group when taken within 10
+  minutes of the previous one, cosine to the group's first photo is >= 0.92, and
+  they need the same answers. Not yet tuned on real photos.
+- New tags: placeholder "@new:<parent id>:<name>" in pending_write and sort_answer
+  while queued; created (or found by name) on Apply.
+- Coverage: own eligible photos minus excluded tags; per category, a direct
+  childless tag or "none fits" counts as covered.
+- Mistakes: exact leave-one-out scores from the Sort model; flagged when another
+  tag leads by the preselect margin and the photo is typical of it. tag_keep
+  remembers "Keep".
+- Safety rule widened: a real tag may also be removed by "Change to", for the one
+  photo tapped. The removal refers to its tag_add (decision_ref) and is sent only
+  if that one was applied.

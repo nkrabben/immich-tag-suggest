@@ -145,11 +145,22 @@ automatic threshold is the score that would have found about 80% of the photos
 already tagged. The two scores aren't on the same scale, so changing strategy in
 the app sets a hand-picked threshold back to auto.
 
-## Sorting new photos
+## The four pages
 
-The **Sort** page goes through every photo of yours that has one tag, say
-`Inbox`, and asks for one tag from each category you chose. A category is a
-parent tag, and offers only the tags directly under it that have no tags of
+| Page | What it's for |
+|---|---|
+| **Home** | What needs doing, with counts |
+| **Sort** | Which tags does this photo need? One tag per category, photo by photo |
+| **Review** | Is this tag right? *Matches*: photos that may belong to a tracked tag. *Mistakes*: photos whose tag looks wrong |
+| **Tags** | How complete is the library? The tag tree, coverage, and each tag's own settings |
+
+Settings (the gear) also holds runs and the dry-run queue.
+
+### Sort
+
+Goes through every photo of yours that has one tag, say `Inbox`, and asks for
+one tag from each category you chose, in the order you put them. A category is
+a parent tag, and offers only the tags directly under it that have no tags of
 their own. With `Place/Beach` and `Place/Abroad/Paris`, `Place` offers `Beach`,
 and `Place/Abroad` is a separate category offering `Paris`. Choose the tag and
 the categories in Settings → Sorting.
@@ -161,14 +172,32 @@ the categories in Settings → Sorting.
   compares its tags with each other. It preselects only at a lead where, tested
   on photos it hadn't seen, it was right about 85% of the time. A tag needs 3
   photos to be recommended; any tag can be picked.
+- **Similar shots** taken within 10 minutes of each other are one card, saved
+  together. Tap a shot to leave it out; it comes up next. Can be turned off.
+- **New tags:** open "All…", type a name, and create it in that category. In dry
+  run it's created when the queue is applied. Undo takes the tag off the photo
+  but leaves the new tag itself in Immich.
 - **No run needed.** These tags don't have to be tracked. Photos are looked at
   when you open the page, and each batch of 40 learns from the last.
 - **The starting tag is never removed.** A photo leaves the list once every
   category has a tag or "None", and comes back if you remove that tag in Immich.
-- Dry run applies: choices are queued, not written. Discarding the queue puts
-  those photos back in the list.
 - Only your own photos on the main server are listed. Settings → "Never suggest
-  photos with these tags" doesn't apply here, because you picked the tag to sort.
+  photos with these tags" doesn't apply to the starting tag's photos, because you
+  picked that tag. It does apply to coverage, gaps and mistakes.
+
+### Coverage
+
+Tags shows, for each category, the share of your photos that have one of its
+tags or were marked "None". A category's page lists the gaps by year; tap one
+to sort just those photos.
+
+### Mistakes
+
+Compares each tagged photo with the rest of its category, using a model that
+never saw that photo, and lists those that confidently look like another tag.
+**Keep** is remembered. **Change to** adds the new tag, then removes the old one,
+only once Immich has confirmed the new one. This and Undo are the only ways the
+app removes one of your own tags. Expect some of the finds to be fine as they are.
 
 ## Auth
 
