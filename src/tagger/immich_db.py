@@ -58,6 +58,8 @@ COLUMN_CANDIDATES = {
         "owner_id": ["ownerId"],
         "created_at": ["createdAt"],
         "file_created_at": ["fileCreatedAt"],
+        # When it was taken, by the clock where it was taken.
+        "taken_at": ["localDateTime", "fileCreatedAt"],
         "deleted_at": ["deletedAt"],
         "original_path": ["originalPath"],
         "checksum": ["checksum"],
@@ -316,17 +318,24 @@ class ImmichDB:
         )
         return self.conn.execute(q, {"tags": [uuid.UUID(t) for t in tag_ids], "owner": owner_id}).fetchall()
 
-    def created_at(self, owner_id: str, asset_ids: Iterable[str]) -> dict[str, str]:
-        """{asset_id: when it was added (sortable text)}, this owner's assets only."""
-        ids = [uuid.UUID(a) for a in asset_ids]
-        if not ids:
-            return {}
+    def taken_at(self, owner_id: str, asset_ids: Iterable[str] | None = None) -> dict[str, str]:
+        """{asset_id: when it was taken (sortable text)} for this owner's
+        eligible assets; asset_ids=None means all of them."""
         s = self.s
         q = sql.SQL(
-            """SELECT {id}::text, to_char({created} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US')
-                 FROM {t} WHERE {id} = ANY(%(ids)s) AND {o} = %(owner)s"""
-        ).format(id=s.c("asset", "id"), created=s.c("asset", "created_at"), t=s.t("asset"), o=s.c("asset", "owner_id"))
-        return dict(self.conn.execute(q, {"ids": ids, "owner": owner_id}).fetchall())
+            """SELECT {a_id}::text, to_char({taken} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US')
+                 FROM {asset_user} WHERE {a_owner} = %(owner)s AND {elig}"""
+        ).format(a_id=s.c("asset", "id", "a"), taken=s.c("asset", "taken_at", "a"), asset_user=self._asset_join_user(),
+                 a_owner=s.c("asset", "owner_id", "a"), elig=self._eligible())
+        params: dict = {"owner": owner_id}
+        if asset_ids is not None:
+            params["ids"] = [uuid.UUID(a) for a in asset_ids]
+            if not params["ids"]:
+                return {}
+            q = sql.SQL("{} AND {} = ANY(%(ids)s)").format(q, s.c("asset", "id", "a"))
+        with self.conn.cursor() as cur:
+            cur.execute(q, params)
+            return dict(cur.fetchall())
 
     # ---- assets & embeddings --------------------------------------------------
 

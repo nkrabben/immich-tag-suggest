@@ -17,6 +17,7 @@ router = APIRouter(prefix="/api/sort")
 class Setup(BaseModel):
     tag_id: str | None = None  # null with no categories = not set up
     category_ids: list[str] = Field(default=[], max_length=20)
+    group: bool = True  # sort near-identical shots together
 
 
 @router.get("/setup")
@@ -32,6 +33,7 @@ def get_setup(ctx: Ctx = Depends(get_ctx)) -> dict:
     return {
         # Tags deleted in Immich drop out here, so saving again repairs the setup.
         "tag_id": conf.get("tag_id") if conf.get("tag_id") in live else None,
+        "group": conf.get("group", True),
         "category_ids": [c for c in conf.get("category_ids", []) if c in live],
         "tags": [{"id": t.id, "name": t.value, "photo_count": t.photo_count,
                   "options": [{"id": o.id, "name": o.value.removeprefix(t.value + "/")} for o in opts.get(t.id, [])]}
@@ -52,14 +54,14 @@ def put_setup(body: Setup, ctx: Ctx = Depends(get_ctx)) -> dict:
                 categories.check_setup(tags, body.tag_id, ids)
             except SortError as e:
                 raise HTTPException(422, str(e))
-        set_setting(s, "sort", {"tag_id": body.tag_id, "category_ids": ids})
+        set_setting(s, "sort", {"tag_id": body.tag_id, "category_ids": ids, "group": body.group})
     return get_setup(ctx)
 
 
 @router.get("")
 def photos(cursor: str | None = None, limit: int = 40, ctx: Ctx = Depends(get_ctx)) -> dict:
     """The next photos to sort, newest first, with recommendations learned from
-    the library as it is now."""
+    the library as it is now. Near-identical shots come as one item."""
     limit = max(1, min(limit, 100))
     with ctx.sessions.begin() as s, ctx.provider.db() as db:
         owner = ctx.tag_owner(s)
@@ -73,15 +75,15 @@ def photos(cursor: str | None = None, limit: int = 40, ctx: Ctx = Depends(get_ct
         lib = categories.library(s, db, owner, source, cats)
         rest = lib.photos
         if cursor:
-            created, _, asset = cursor.partition("|")
-            rest = [p for p in rest if (p[1], p[0]) < (created, asset)]
-        page = rest[:limit]
-        rec = categories.recommend(db, cats, lib, [a for a, _ in page])
+            taken, _, asset = cursor.partition("|")
+            rest = [p for p in rest if (p[1], p[0]) < (taken, asset)]
+        units, more = categories.next_units(db, cats, lib, rest, limit, (get_setting(s, "sort") or {}).get("group", True))
+        last = next((p for p in rest if units and p[0] == units[-1].photos[-1]), None)
         url = ctx.cfg.public_url
 
-        def answer(c: categories.Category, a: str) -> dict:
-            r = rec[c.id].get(a, {"pick": None, "top": []})
-            return {"tagged": sorted(lib.tagged[c.id].get(a, ())), "none": a in lib.none[c.id], **r}
+        def answers(asset: str, rec: dict[str, dict]) -> dict:
+            return {c.id: {"tagged": sorted(lib.tagged[c.id].get(asset, ())), "none": asset in lib.none[c.id],
+                           **rec[c.id]} for c in cats}
 
         return {
             "configured": True, "tag": source.value, "total": lib.total, "left": len(lib.photos),
@@ -89,10 +91,12 @@ def photos(cursor: str | None = None, limit: int = 40, ctx: Ctx = Depends(get_ct
                 # "Place/Beach" reads as "Beach" under the heading "Place".
                 {"id": o.id, "name": o.value.removeprefix(c.name + "/"), "photo_count": o.photo_count}
                 for o in c.options.values()]} for c in cats],
-            "items": [{"asset_id": a, "thumb": f"/api/thumb/{a}", "immich_url": f"{url}/photos/{a}",
-                       "analysed": any(a in rec[c.id] for c in cats),
-                       "answers": {c.id: answer(c, a) for c in cats}} for a, _ in page],
-            "next": f"{page[-1][1]}|{page[-1][0]}" if len(rest) > limit else None,
+            "items": [{
+                "analysed": u.analysed, "answers": answers(u.photos[0], u.answers),
+                "photos": [{"asset_id": a, "thumb": f"/api/thumb/{a}", "immich_url": f"{url}/photos/{a}",
+                            "answers": answers(a, rec)} for a, rec in zip(u.photos, u.each)],
+            } for u in units],
+            "next": f"{last[1]}|{last[0]}" if more and last else None,
         }
 
 
@@ -112,8 +116,9 @@ def left(ctx: Ctx = Depends(get_ctx)) -> dict:
 
 
 class Save(BaseModel):
-    asset_id: str
-    choices: dict[str, str | None]  # category -> tag, null = none fits
+    asset_ids: list[str] = Field(min_length=1, max_length=categories.GROUP_MAX)
+    choices: dict[str, str | None] = {}  # category -> tag, null = none fits
+    new_tags: dict[str, str] = {}  # category -> name of a tag to create there
 
 
 @router.post("/save")
@@ -126,7 +131,8 @@ def save(body: Save, ctx: Ctx = Depends(get_ctx)) -> dict:
                 if found is None:
                     raise SortError("Sorting isn't set up")
                 lib = categories.library(s, db, owner, *found)
-            return categories.save(s, ctx.writer, found[1], lib, body.asset_id, body.choices)
+                tags = {t.id: t for t in db.owner_tags(owner)}
+            return categories.save(s, ctx.writer, tags, found[1], lib, body.asset_ids, body.choices, body.new_tags)
     except (SortError, SafetyError) as e:
         raise HTTPException(409, str(e))
 

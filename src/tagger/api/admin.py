@@ -47,8 +47,11 @@ def pending_writes(status: str = "queued", limit: int = 200, before: int | None 
 
 
 def _placeholder_name(s, tag_id: str) -> str | None:
-    from ..writes import PLACEHOLDER_PREFIX
+    from ..writes import PLACEHOLDER_PREFIX, split_new_tag
 
+    if new := split_new_tag(tag_id):
+        parent = s.get(DiscoveredTag, new[0])
+        return f"{parent.name + '/' if parent else ''}{new[1]} (new)"
     if tag_id.startswith(PLACEHOLDER_PREFIX):
         t = s.get(TrackedTag, int(tag_id.removeprefix(PLACEHOLDER_PREFIX)))
         return f"{t.name}/suggested (not created yet)" if t else None

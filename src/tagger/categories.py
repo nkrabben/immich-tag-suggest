@@ -9,6 +9,7 @@ against each other. Nothing here writes to Immich except save(), through Writer.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 
 import numpy as np
 from sqlalchemy import select
@@ -17,13 +18,19 @@ from sqlalchemy.orm import Session
 from .immich_db import ImmichDB, ImmichTag
 from .scorer import MIN_POSITIVES, l2_normalize
 from .state import ActionLog, PendingWrite, SortAnswer, get_setting, utcnow
-from .writes import Writer
+from .writes import Writer, new_tag, split_new_tag
 
 MAX_EXAMPLES = 300  # per tag; keeps loading and training quick
 PRECISION = 0.85  # preselect only where held-out examples were right this often
 ALPHAS = (0.01, 0.1, 1.0)
 TYPICAL_PCT = 10  # a photo less typical than this share of a tag's own photos isn't preselected
 TOP_N = 4
+# Shots taken within this many minutes of each other that look this alike are
+# sorted as one. Cosine similarity: a burst is typically above 0.95, the same
+# place from another angle around 0.85.
+GROUP_MINUTES = 10
+GROUP_SIMILARITY = 0.92
+GROUP_MAX = 50
 
 
 class SortError(RuntimeError):
@@ -172,9 +179,38 @@ def setup(s: Session, db: ImmichDB, owner: str) -> tuple[ImmichTag, list[Categor
         found = {o.id: o for o in opts.get(c, []) if o.id not in source}
         if found:  # a category that lost all its tags has nothing to ask
             cats.append(Category(c, tags[c].value, found))
+    _add_queued_tags(s, cats)
     if not cats:
         raise SortError("None of the categories has tags to choose from. Check Settings → Sorting.")
     return tags[conf["tag_id"]], cats
+
+
+def _add_queued_tags(s: Session, cats: list[Category]) -> None:
+    """New tags still waiting in the dry-run queue can be chosen for more photos."""
+    by_id = {c.id: c for c in cats}
+    q = (select(SortAnswer.immich_tag_id).join(PendingWrite, PendingWrite.id == SortAnswer.write_id)
+         .where(PendingWrite.status == "queued", SortAnswer.immich_tag_id.is_not(None)).distinct())
+    for tag in s.scalars(q):
+        new = split_new_tag(tag or "")
+        if new and new[0] in by_id:
+            c = by_id[new[0]]
+            c.options[tag] = ImmichTag(tag, f"{c.name}/{new[1]}", c.id, 0)
+
+
+def new_option(tags: dict[str, ImmichTag], cat: Category, name: str) -> str:
+    """Check a name typed for a new tag. Returns an existing option's id if it's
+    the same name, else the placeholder id for the new tag."""
+    name = " ".join(name.split())
+    if not name or len(name) > 100 or "/" in name:
+        raise SortError("A tag name needs 1 to 100 characters, without a slash")
+    if name.lower() == "suggested":
+        raise SortError("“suggested” is used by this app for its own tags")
+    for o in cat.options.values():
+        if o.value.removeprefix(cat.name + "/").lower() == name.lower():
+            return o.id
+    if any(t.parent_id == cat.id and t.value.removeprefix(cat.name + "/").lower() == name.lower() for t in tags.values()):
+        raise SortError(f"{cat.name}/{name} already exists, but has tags of its own, so it can't be chosen here")
+    return new_tag(cat.id, name)
 
 
 # ---- the photos ---------------------------------------------------------------
@@ -182,7 +218,7 @@ def setup(s: Session, db: ImmichDB, owner: str) -> tuple[ImmichTag, list[Categor
 
 @dataclass
 class Library:
-    photos: list[tuple[str, str]]  # (asset id, created) still to sort, newest first
+    photos: list[tuple[str, str]]  # (asset id, taken) still to sort, newest first
     total: int  # photos with the tag, sorted ones included
     tagged: dict[str, dict[str, set[str]]]  # category -> asset -> option ids it has
     none: dict[str, set[str]]  # category -> assets answered "none fits"
@@ -198,7 +234,8 @@ def library(s: Session, db: ImmichDB, owner: str, source: ImmichTag, cats: list[
     tagged: dict[str, dict[str, set[str]]] = {c.id: {} for c in cats}
     none: dict[str, set[str]] = {c.id: set() for c in cats}
     cat_of = {o: c.id for c in cats for o in c.options}
-    for tag, asset in db.tag_links(owner, list(cat_of)):
+    # Queued new tags have no Immich id to look up yet.
+    for tag, asset in db.tag_links(owner, [o for o in cat_of if not split_new_tag(o)]):
         tagged[cat_of[tag]].setdefault(asset, set()).add(tag)
     rows = s.execute(select(SortAnswer, PendingWrite.status)
                      .outerjoin(PendingWrite, PendingWrite.id == SortAnswer.write_id)
@@ -210,7 +247,7 @@ def library(s: Session, db: ImmichDB, owner: str, source: ImmichTag, cats: list[
             tagged[a.category_id].setdefault(a.asset_id, set()).add(a.immich_tag_id)
 
     # Own photos only: tags can't be written to anyone else's.
-    mine = db.created_at(owner, db.tag_asset_ids(owner, source.id, include_descendants=True))
+    mine = db.taken_at(owner, db.tag_asset_ids(owner, source.id, include_descendants=True))
     lib = Library([], len(mine), tagged, none)
     lib.photos = sorted(((a, t) for a, t in mine.items() if not all(lib.answered(c.id, a) for c in cats)),
                         key=lambda p: (p[1], p[0]), reverse=True)
@@ -229,51 +266,128 @@ def _examples(cat: Category, tagged: dict[str, set[str]]) -> dict[str, list[str]
             for o, v in out.items()}
 
 
-def recommend(db: ImmichDB, cats: list[Category], lib: Library, assets: list[str]) -> dict[str, dict[str, dict]]:
-    """category -> asset -> {"pick": tag or None, "top": tags best first}."""
+@dataclass
+class Unit:
+    """What is asked about at once: one photo, or a group of near-identical shots."""
+
+    photos: list[str]
+    answers: dict[str, dict]  # category -> {"pick", "top"} for the unit as a whole
+    each: list[dict[str, dict]]  # the same per photo, for ones the user takes out
+    analysed: bool
+
+
+def group(photos: list[tuple[str, str]], cats: list[Category], lib: Library,
+          vec: dict[str, np.ndarray]) -> list[list[str]]:
+    """Split photos (in time order) into groups that can share one set of answers."""
+    out: list[list[str]] = []
+    prev: tuple[datetime, list] | None = None
+    for asset, taken in photos:
+        at = datetime.fromisoformat(taken)
+        have = [(sorted(lib.tagged[c.id].get(asset, ())), asset in lib.none[c.id]) for c in cats]
+        g = out[-1] if out else []
+        # Compared with the group's first photo, so a slow pan can't chain into one huge group.
+        if (prev and abs(prev[0] - at) <= timedelta(minutes=GROUP_MINUTES) and prev[1] == have and len(g) < GROUP_MAX
+                and asset in vec and g[0] in vec and float(vec[asset] @ vec[g[0]]) >= GROUP_SIMILARITY):
+            g.append(asset)
+        else:
+            out.append([asset])
+        prev = (at, have)
+    return out
+
+
+def next_units(db: ImmichDB, cats: list[Category], lib: Library, photos: list[tuple[str, str]],
+               limit: int, grouped: bool) -> tuple[list[Unit], bool]:
+    """The first units of photos, with recommendations, and whether more follow."""
+    window = photos[:limit * 5 if grouped else limit]
     ex = {c.id: _examples(c, lib.tagged[c.id]) for c in cats}
-    want = set(assets).union(*(v for e in ex.values() for v in e.values()))
-    ids, mat = db.embeddings(want)
+    ids, mat = db.embeddings({a for a, _ in window}.union(*(v for e in ex.values() for v in e.values())))
     row = {a: i for i, a in enumerate(ids)}
-    known = [a for a in assets if a in row]  # the rest: smart search hasn't seen them yet
-    out: dict[str, dict[str, dict]] = {}
+    vec = {a: mat[row[a]] for a, _ in window if a in row}
+    groups = group(window, cats, lib, vec) if grouped else [[a] for a, _ in window]
+    if len(window) < len(photos) and len(groups) > 1 and grouped:
+        groups.pop()  # may continue past the window: leave it whole for the next batch
+    more = len(groups) > limit or sum(map(len, groups[:limit])) < len(photos)
+    units = [Unit(g, {}, [{} for _ in g], any(a in vec for a in g)) for g in groups[:limit]]
+
+    none = {"pick": None, "top": []}
     for c in cats:
         model = train({o: mat[[row[a] for a in v if a in row]] for o, v in ex[c.id].items()})
-        ranked = model.rank(mat[[row[a] for a in known]]) if model and known else []
-        out[c.id] = {a: {"pick": pick, "top": top[:TOP_N]} for a, (top, pick) in zip(known, ranked)}
-    return out
+        # One matrix: every photo, then every unit's average.
+        flat = [(u, i) for u in units for i, a in enumerate(u.photos) if a in vec]
+        whole = [u for u in units if u.analysed]
+        if not model or not flat:
+            ranked = []
+        else:
+            means = [l2_normalize(np.mean([vec[a] for a in u.photos if a in vec], axis=0)) for u in whole]
+            ranked = [{"pick": pick, "top": top[:TOP_N]}
+                      for top, pick in model.rank(np.stack([vec[u.photos[i]] for u, i in flat] + means))]
+        for u in units:
+            u.answers[c.id] = none
+            for e in u.each:
+                e[c.id] = none
+        for (u, i), r in zip(flat, ranked):
+            u.each[i][c.id] = r
+        for u, r in zip(whole, ranked[len(flat):]):
+            u.answers[c.id] = r
+    return units, more
 
 
 # ---- answers ------------------------------------------------------------------
 
 
-def save(s: Session, writer: Writer, cats: list[Category], lib: Library, asset: str,
-         choices: dict[str, str | None]) -> dict:
-    """Record one photo's answers and add the chosen tags. Never removes a tag."""
-    if asset not in {a for a, _ in lib.photos}:
-        raise SortError("This photo is already sorted, or no longer has the tag")
-    todo = [c for c in cats if not lib.answered(c.id, asset)]
-    for c in todo:
-        if c.id not in choices:
+def save(s: Session, writer: Writer, tags: dict[str, ImmichTag], cats: list[Category], lib: Library,
+         assets: list[str], choices: dict[str, str | None], new: dict[str, str]) -> dict:
+    """Record the answers for one photo or group, and add the chosen tags. Never
+    removes a tag. new: category -> name of a tag to create there."""
+    left = {a for a, _ in lib.photos}
+    if not assets or any(a not in left for a in assets):
+        raise SortError("Already sorted, or no longer in this list. Reload the page.")
+    todo = {a: [c for c in cats if not lib.answered(c.id, a)] for a in assets}
+    chosen: dict[str, str | None] = {}
+    created = []
+    for c in cats:
+        if not any(c in cs for cs in todo.values()):
+            continue
+        if c.id in new:
+            tag = new_option(tags, c, new[c.id])
+            if tag not in c.options:
+                _, name = split_new_tag(tag) or ("", "")
+                tag = writer.child_tag_id(s, c.id, name)
+                created.append({"category_id": c.id, "id": tag, "name": name})
+            chosen[c.id] = tag
+        elif c.id not in choices:
             raise SortError(f"Choose a tag for {c.name}, or None")
-        if choices[c.id] is not None and choices[c.id] not in c.options:
+        elif choices[c.id] is not None and choices[c.id] not in c.options:
             raise SortError(f"That tag is no longer under {c.name}")
+        else:
+            chosen[c.id] = choices[c.id]
+
     action = ActionLog(suggestion_ids=[], decision="sort", writes_performed=[])
     s.add(action)
     s.flush()
     writes: list[PendingWrite] = []
-    for c in todo:
-        tag = choices[c.id]
-        w = writer.request(s, "tag_add", tag, [asset])[0] if tag else None
-        if w:
-            writes.append(w)
-        a = s.scalar(select(SortAnswer).where(SortAnswer.asset_id == asset, SortAnswer.category_id == c.id))
-        if a is None:
-            a = SortAnswer(asset_id=asset, category_id=c.id)
+    for c in cats:
+        mine = [a for a in assets if c in todo[a]]
+        if not mine:
+            continue
+        tag = chosen[c.id]
+        ws = {w.asset_id: w for w in writer.request(s, "tag_add", tag, mine)} if tag else {}
+        writes += ws.values()
+        old = {a.asset_id: a for a in s.scalars(
+            select(SortAnswer).where(SortAnswer.asset_id.in_(mine), SortAnswer.category_id == c.id))}
+        for asset in mine:
+            a = old.get(asset) or SortAnswer(asset_id=asset, category_id=c.id)
+            a.immich_tag_id, a.write_id = tag, ws[asset].id if tag else None
+            a.action_id, a.created_at = action.id, utcnow()
             s.add(a)
-        a.immich_tag_id, a.write_id, a.action_id, a.created_at = tag, w.id if w else None, action.id, utcnow()
+    log_writes(action, writes)
+    failed = [w for w in writes if w.status == "failed"]
+    return {"action_id": action.id, "created": created,
+            "queued": sum(w.status == "queued" for w in writes), "applied": sum(w.status == "applied" for w in writes),
+            "failed": [{"asset_id": w.asset_id, "tag_id": w.immich_tag_id, "error": w.error_text} for w in failed]}
+
+
+def log_writes(action: ActionLog, writes: list[PendingWrite]) -> None:
+    """What undo needs to take the action back."""
     action.writes_performed = [{"pending_write_id": w.id, "kind": w.kind, "immich_tag_id": w.immich_tag_id,
                                 "asset_id": w.asset_id} for w in writes]
-    return {"action_id": action.id, "queued": sum(w.status == "queued" for w in writes),
-            "applied": sum(w.status == "applied" for w in writes),
-            "failed": [{"tag_id": w.immich_tag_id, "error": w.error_text} for w in writes if w.status == "failed"]}

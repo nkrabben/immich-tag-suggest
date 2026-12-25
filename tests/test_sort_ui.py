@@ -66,8 +66,43 @@ def test_sort_flow(server, page, world):  # noqa: F811
     assert img.get_attribute("src") == first
     assert place.get_by_role("button", name="Moon").get_attribute("aria-pressed") == "true"
 
+    # A name that doesn't exist yet can be created on the spot.
+    place.get_by_role("button", name="All 5…").click()
+    place.get_by_label("Search Place").fill("Lake")
+    place.get_by_role("button", name="Create “Lake” in Place").click()
+    shot("sort-new.png")
+    page.get_by_role("button", name="Save & next").click()
+    page.wait_for_function("document.querySelector('[data-testid=left]').textContent.includes('59 of 60')")
+    assert server["http"].get("/api/pending-writes").json()["items"][0]["tag_name"].endswith("Lake (new)")
+    place.get_by_role("button", name="All 6…").click()
+    assert place.locator(".all").get_by_role("button", name="Lake").is_visible()
+    page.get_by_role("button", name="Undo").click()
+    page.wait_for_function("document.querySelector('[data-testid=left]').textContent.includes('60 of 60')")
+
     # Skip leaves it for later.
     page.get_by_role("button", name="Skip").click()
     assert img.get_attribute("src") != first and "60 of 60" in left.inner_text()
     assert page.evaluate("document.documentElement.scrollWidth") <= 390
+
+    # Similar shots are one card; one taken out comes up next on its own.
+    cats = [world.tags["Place"], world.tags["Subject"]]
+    server["http"].put("/api/sort/setup", json={"tag_id": world.tags["Burst"], "category_ids": cats})
+    page.reload()
+    strip = page.get_by_role("group", name="Similar shots")
+    page.locator(".photo img").wait_for()
+    for _ in range(3):
+        assert strip.count() == 0
+        page.get_by_role("button", name="Skip").click()
+    strip.wait_for()
+    assert strip.get_by_role("button").count() == 3
+    strip.get_by_role("button", name="Shot 2").click()
+    page.get_by_text("2 of 3 similar shots").wait_for()
+    shot("sort-group.png")
+    page.get_by_role("region", name="Subject").get_by_role("button", name="None").click()
+    page.get_by_role("region", name="Place").get_by_role("button", name="Beach").click()
+    page.get_by_role("button", name="Save 2 photos").click()
+    page.wait_for_function("document.querySelector('[data-testid=left]').textContent.includes('4 of 6')")
+    assert strip.count() == 0 and world.burst["s1"] in img.get_attribute("src")
+    page.get_by_role("button", name="Undo").click()
+    page.get_by_text("2 of 3 similar shots").wait_for()
     assert server["mock"].writes == []

@@ -27,6 +27,7 @@ class W:
     a: str
     b: str
     tags: dict[str, str] = field(default_factory=dict)
+    burst: dict[str, str] = field(default_factory=dict)
     truth: dict[str, tuple[str, str]] = field(default_factory=dict)  # inbox photo -> (place, subject)
 
 
@@ -73,6 +74,13 @@ def build_sort_world() -> W:
         aid = photo(p, q, w.a)
         w.truth[aid] = (w.tags[f"Place/{place[p]}"], w.tags[f"Subject/{subject[q]}"])
     lib.tag_with(w.tags["Inbox"], w.truth)
+    # Burst: 4 shots of one thing, something else in between, and the same thing an hour later.
+    tag("Burst")
+    base = by[0][0] + by[8][0]
+    for name, v, minute in (*((f"s{i}", base, 5000 + i) for i in range(4)), ("other", by[2][0] + by[10][0], 5002.5), ("later", base, 5070)):
+        v = v / np.linalg.norm(v) + 0.15 * rng.normal(size=512) / np.sqrt(512)
+        w.burst[name] = lib.asset(w.a, (v / np.linalg.norm(v)).astype(np.float32), created=T0 + timedelta(minutes=minute))
+    lib.tag_with(w.tags["Burst"], w.burst.values())
     lib.tag_with(w.tags["Inbox"], [photo(0, 0, w.b)])  # Bob's: can't be tagged, so not offered
     return w
 
@@ -98,9 +106,14 @@ def sc(pg, sw, tmp_path):
         yield c
 
 
-def configure(c, sw, cats=("Place", "Subject")) -> None:
-    r = c.put("/api/sort/setup", json={"tag_id": sw.tags["Inbox"], "category_ids": [sw.tags[x] for x in cats]})
+def configure(c, sw, cats=("Place", "Subject"), tag="Inbox") -> None:
+    r = c.put("/api/sort/setup", json={"tag_id": sw.tags[tag], "category_ids": [sw.tags[x] for x in cats]})
     assert r.status_code == 200, r.text
+
+
+def aid(item) -> str:
+    (photo,) = item["photos"]
+    return photo["asset_id"]
 
 
 def choose(item, truth) -> dict:
@@ -130,9 +143,9 @@ def test_nested_parents_are_separate_categories(sc, sw):
     assert [[o["name"] for o in c["options"]] for c in d["categories"]][1] == ["Paris"]
     it = d["items"][0]
     paris = sw.tags["Place/Abroad/Paris"]
-    r = sc.post("/api/sort/save", json={"asset_id": it["asset_id"], "choices": choose(it, (paris, None))})
+    r = sc.post("/api/sort/save", json={"asset_ids": [aid(it)], "choices": choose(it, (paris, None))})
     assert r.status_code == 409  # Paris isn't directly under Place
-    r = sc.post("/api/sort/save", json={"asset_id": it["asset_id"], "choices": choose(it, (None, paris))})
+    r = sc.post("/api/sort/save", json={"asset_ids": [aid(it)], "choices": choose(it, (None, paris))})
     assert r.status_code == 200 and r.json()["queued"] == 1
 
 
@@ -144,7 +157,7 @@ def test_recommendations(sc, sw):
     assert {o["name"] for o in d["categories"][0]["options"]} == {"Beach", "Home", "City", "Forest", "Moon"}
     picked = right = 0
     for it in d["items"]:
-        for ans, truth in zip(it["answers"].values(), sw.truth[it["asset_id"]]):
+        for ans, truth in zip(it["answers"].values(), sw.truth[aid(it)]):
             assert sw.tags["Place/Moon"] not in ans["top"]
             if ans["pick"]:
                 picked += 1
@@ -158,7 +171,7 @@ def test_paging_covers_every_photo_once(sc, sw):
     seen, cur = [], None
     while True:
         d = sc.get("/api/sort", params={"limit": 25, **({"cursor": cur} if cur else {})}).json()
-        seen += [i["asset_id"] for i in d["items"]]
+        seen += [aid(i) for i in d["items"]]
         cur = d["next"]
         if not cur:
             break
@@ -168,17 +181,17 @@ def test_paging_covers_every_photo_once(sc, sw):
 def test_dry_run_save_and_undo(sc, sw):
     configure(sc, sw)
     it = sc.get("/api/sort").json()["items"][0]
-    a, (place, subject) = it["asset_id"], sw.truth[it["asset_id"]]
+    a, (place, subject) = aid(it), sw.truth[aid(it)]
     cat = list(it["answers"])
-    r = sc.post("/api/sort/save", json={"asset_id": a, "choices": {cat[0]: place}})
+    r = sc.post("/api/sort/save", json={"asset_ids": [a], "choices": {cat[0]: place}})
     assert r.status_code == 409 and "Subject" in r.json()["detail"]
-    r = sc.post("/api/sort/save", json={"asset_id": a, "choices": {cat[0]: subject, cat[1]: None}})
+    r = sc.post("/api/sort/save", json={"asset_ids": [a], "choices": {cat[0]: subject, cat[1]: None}})
     assert r.status_code == 409  # a tag from another category
-    r = sc.post("/api/sort/save", json={"asset_id": a, "choices": {cat[0]: place, cat[1]: None}}).json()
+    r = sc.post("/api/sort/save", json={"asset_ids": [a], "choices": {cat[0]: place, cat[1]: None}}).json()
     assert r["queued"] == 1 and not r["failed"] and sc.mock.writes == []
     d = sc.get("/api/sort", params={"limit": 100}).json()
-    assert d["left"] == 59 and a not in [i["asset_id"] for i in d["items"]]
-    assert sc.post("/api/sort/save", json={"asset_id": a, "choices": {}}).status_code == 409  # already sorted
+    assert d["left"] == 59 and a not in [aid(i) for i in d["items"]]
+    assert sc.post("/api/sort/save", json={"asset_ids": [a], "choices": {}}).status_code == 409  # already sorted
 
     assert sc.post("/api/sort/undo", json={"action_id": r["action_id"] + 1}).status_code == 409
     assert sc.post("/api/sort/undo", json={"action_id": r["action_id"]}).status_code == 200
@@ -190,11 +203,11 @@ def test_dry_run_save_and_undo(sc, sw):
 def test_discarded_choice_is_asked_again(sc, sw):
     configure(sc, sw)
     it = sc.get("/api/sort").json()["items"][0]
-    sc.post("/api/sort/save", json={"asset_id": it["asset_id"], "choices": choose(it, (sw.tags["Place/Moon"], None))})
+    sc.post("/api/sort/save", json={"asset_ids": [aid(it)], "choices": choose(it, (sw.tags["Place/Moon"], None))})
     assert sc.get("/api/sort").json()["left"] == 59
     sc.post("/api/pending-writes/discard")
     d = sc.get("/api/sort").json()
-    ans = next(i for i in d["items"] if i["asset_id"] == it["asset_id"])["answers"]
+    ans = next(i for i in d["items"] if aid(i) == aid(it))["answers"]
     assert not ans[sw.tags["Place"]]["tagged"] and ans[sw.tags["Subject"]]["none"]
 
 
@@ -202,8 +215,8 @@ def test_live_adds_tags_and_never_removes_the_sorted_one(sc, sw, pg):
     sc.put("/api/settings", json={"dry_run": False})
     configure(sc, sw)
     it = sc.get("/api/sort").json()["items"][0]
-    a, truth = it["asset_id"], sw.truth[it["asset_id"]]
-    r = sc.post("/api/sort/save", json={"asset_id": a, "choices": choose(it, truth)}).json()
+    a, truth = aid(it), sw.truth[aid(it)]
+    r = sc.post("/api/sort/save", json={"asset_ids": [a], "choices": choose(it, truth)}).json()
     assert r["applied"] == 2
     assert [(m, ids) for m, _, ids in sc.mock.writes] == [("PUT", [a]), ("PUT", [a])]
     assert not any(sw.tags["Inbox"] in p for _, p, _ in sc.mock.writes)
@@ -222,10 +235,75 @@ def test_failed_write_is_asked_again(sc, sw):
     sc.put("/api/settings", json={"dry_run": False})
     configure(sc, sw, cats=("Place",))
     it = sc.get("/api/sort").json()["items"][0]
-    sc.mock.locked_assets.add(it["asset_id"])
-    r = sc.post("/api/sort/save", json={"asset_id": it["asset_id"], "choices": choose(it, sw.truth[it["asset_id"]])}).json()
+    sc.mock.locked_assets.add(aid(it))
+    r = sc.post("/api/sort/save", json={"asset_ids": [aid(it)], "choices": choose(it, sw.truth[aid(it)])}).json()
     assert "Locked" in r["failed"][0]["error"]
     assert sc.get("/api/sort").json()["left"] == 60
+
+
+def test_groups(sc, sw):
+    configure(sc, sw, tag="Burst")
+    b = sw.burst
+    items = sc.get("/api/sort").json()["items"]
+    got = [[p["asset_id"] for p in i["photos"]] for i in items]
+    # Newest first. A different photo in between ends a group, as does an hour's gap.
+    assert got == [[b["later"]], [b["s3"]], [b["other"]], [b["s2"], b["s1"], b["s0"]]]
+    g = items[3]
+    assert g["answers"][sw.tags["Place"]]["pick"] == sw.tags["Place/Beach"]
+    ids = got[3][:2]  # one shot left out
+    r = sc.post("/api/sort/save", json={"asset_ids": ids, "choices": choose(g, (sw.tags["Place/Beach"], None))}).json()
+    assert r["queued"] == 2
+    d = sc.get("/api/sort").json()
+    assert d["left"] == 4 and [p["asset_id"] for i in d["items"] for p in i["photos"]][-1] == b["s0"]
+    assert sc.post("/api/sort/undo", json={"action_id": r["action_id"]}).json()["writes_reverted"] == 2
+    assert sc.get("/api/sort").json()["left"] == 6
+
+    # Every photo turns up exactly once, whatever the page size.
+    seen, cur = [], None
+    while True:
+        d = sc.get("/api/sort", params={"limit": 1, **({"cursor": cur} if cur else {})}).json()
+        seen += [p["asset_id"] for i in d["items"] for p in i["photos"]]
+        if not (cur := d["next"]):
+            break
+    assert sorted(seen) == sorted(b.values())
+
+    sc.put("/api/sort/setup", json={"tag_id": sw.tags["Burst"], "category_ids": [sw.tags["Place"]], "group": False})
+    assert all(len(i["photos"]) == 1 for i in sc.get("/api/sort").json()["items"])
+
+
+def test_new_tag_in_dry_run_is_created_on_apply(sc, sw):
+    configure(sc, sw)
+    place, subject = sw.tags["Place"], sw.tags["Subject"]
+    one, two = (i["photos"][0]["asset_id"] for i in sc.get("/api/sort").json()["items"][:2])
+    send = lambda a, **new: sc.post("/api/sort/save", json={"asset_ids": [a], "choices": {subject: None}, "new_tags": {place: new["name"]}})  # noqa: E731
+    for bad, why in ((" ", "1 to 100"), ("a/b", "slash"), ("Abroad", "tags of its own"), ("Suggested", "used by this app")):
+        r = send(one, name=bad)
+        assert r.status_code == 409 and why in r.json()["detail"]
+    r = send(one, name="  Lake  District ").json()
+    assert r["created"][0]["name"] == "Lake District" and r["queued"] == 1
+    # Queued, it can already be picked, and typing it again doesn't make another.
+    opts = sc.get("/api/sort").json()["categories"][0]["options"]
+    assert [o["id"] for o in opts if o["name"] == "Lake District"] == [r["created"][0]["id"]]
+    assert send(two, name="lake district").json()["created"] == []
+    assert sc.get("/api/pending-writes").json()["items"][0]["tag_name"].endswith("Lake District (new)")
+    assert sc.mock.writes == []
+
+    r = sc.put("/api/settings", json={"dry_run": False, "queued_writes": "apply"}).json()
+    assert r["applied"] == {"applied": 2, "failed": 0}
+    made = [t for t in sc.mock.tags.values() if t["name"] == "Lake District"]
+    assert len(made) == 1 and made[0]["parentId"] == place
+    assert sc.mock.tag_assets[made[0]["id"]] == {one, two}
+
+
+def test_new_tag_live_and_existing_name(sc, sw):
+    sc.put("/api/settings", json={"dry_run": False})
+    configure(sc, sw, cats=("Place",))
+    one, two = (i["photos"][0]["asset_id"] for i in sc.get("/api/sort").json()["items"][:2])
+    r = sc.post("/api/sort/save", json={"asset_ids": [one], "new_tags": {sw.tags["Place"]: "Lake"}}).json()
+    assert r["applied"] == 1 and sc.mock.tags[r["created"][0]["id"]]["value"] == "Place/Lake"
+    # The name of a tag that exists just picks that tag.
+    r = sc.post("/api/sort/save", json={"asset_ids": [two], "new_tags": {sw.tags["Place"]: "beach"}}).json()
+    assert r["created"] == [] and two in sc.mock.tag_assets[sw.tags["Place/Beach"]]
 
 
 def test_train_edge_cases():

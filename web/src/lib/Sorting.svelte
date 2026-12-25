@@ -4,12 +4,13 @@
   import { toast } from '$lib/stores.svelte';
 
   type T = { id: string; name: string; photo_count: number; options: { id: string; name: string }[] };
-  type Setup = { tag_id: string | null; category_ids: string[]; tags: T[] };
+  type Setup = { tag_id: string | null; category_ids: string[]; group: boolean; tags: T[] };
 
   let st = $state<Setup | null>(null);
   let err = $state('');
   let tagId = $state('');
   let cats = $state<string[]>([]);
+  let group = $state(true);
   let q = $state('');
   let busy = $state(false);
 
@@ -18,18 +19,19 @@
     .map((t) => ({ ...t, options: t.options.filter((o) => o.id !== tagId) }))
     .filter((t) => (t.options.length && t.id !== tagId) || cats.includes(t.id)));
   const shown = $derived(parents.filter((t) => t.name.toLowerCase().includes(q.trim().toLowerCase())));
-  const changed = $derived(!!st && ((st.tag_id ?? '') !== tagId || st.category_ids.join() !== cats.join()));
+  const changed = $derived(!!st && ((st.tag_id ?? '') !== tagId || st.category_ids.join() !== cats.join() || st.group !== group));
 
   function use(s: Setup) {
     st = s;
     tagId = s.tag_id ?? '';
     cats = [...s.category_ids];
+    group = s.group;
   }
 
   async function save() {
     busy = true;
     try {
-      use(await api.put<Setup>('/api/sort/setup', { tag_id: tagId || null, category_ids: cats }));
+      use(await api.put<Setup>('/api/sort/setup', { tag_id: tagId || null, category_ids: cats, group }));
       toast('Saved');
     } catch (e: any) {
       toast(e.message, 'error');
@@ -83,6 +85,8 @@
       {:else}<p class="muted small">{q ? 'No match' : 'No parent tags in Immich yet'}</p>{/each}
     </div>
     <p class="muted small">Each category offers only the tags directly under it. A tag that has tags of its own isn't offered; it's listed here as its own category.</p>
+    <label class="cat"><input type="checkbox" bind:checked={group} disabled={busy} aria-label="Sort similar shots together" />
+      <span>Sort similar shots together<br /><span class="muted small">Near-identical photos taken within 10 minutes of each other. You can leave any out.</span></span></label>
     <div class="row"><button class="primary" disabled={busy || !changed} onclick={save}>Save</button></div>
   {/if}
 </section>

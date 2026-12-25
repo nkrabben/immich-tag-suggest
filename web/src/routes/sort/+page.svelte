@@ -2,27 +2,33 @@
   import { onMount } from 'svelte';
   import { api } from '$lib/api';
   import { refreshStatus, toast } from '$lib/stores.svelte';
+  import Photo from '$lib/Photo.svelte';
 
   type Option = { id: string; name: string; photo_count: number };
   type Category = { id: string; name: string; options: Option[] };
   type Answer = { tagged: string[]; none: boolean; pick: string | null; top: string[] };
-  type Photo = { asset_id: string; thumb: string; immich_url: string; analysed: boolean; answers: Record<string, Answer> };
-  type Batch = { configured: boolean; tag: string; total: number; left: number; categories: Category[]; items: Photo[]; next: string | null };
+  type Answers = Record<string, Answer>;
+  type Shot = { asset_id: string; thumb: string; immich_url: string; answers: Answers };
+  // One photo, or a group of near-identical shots that share one set of answers.
+  type Unit = { photos: Shot[]; answers: Answers; analysed: boolean };
+  // A tag, null for "None", or a tag to create.
+  type Choice = string | null | { create: string };
+  type Batch = { configured: boolean; tag: string; total: number; left: number; categories: Category[]; items: Unit[]; next: string | null };
 
   let info = $state<Batch | null>(null);
-  let items = $state<Photo[]>([]); // the first one is on screen
+  let items = $state<Unit[]>([]); // the first one is on screen
   let next = $state<string | null>(null);
   let left = $state(0);
   let skipped = $state(0);
   let loading = $state(true);
   let err = $state('');
   let saving = $state(false);
-  // category -> tag id, or null for "None"; missing = not answered yet
-  let choice = $state<Record<string, string | null>>({});
+  let choice = $state<Record<string, Choice>>({}); // by category; missing = not answered yet
+  let out = $state(new Set<string>()); // shots taken out of the group
+  let shown = $state(0); // which shot of the group is on screen
   let more = $state<string | null>(null); // category whose full list is open
   let q = $state('');
-  let large = $state(false);
-  let last = $state<{ action: number; photo: Photo; choice: Record<string, string | null> } | null>(null);
+  let last = $state<{ action: number; unit: Unit; choice: Record<string, Choice>; out: Set<string>; rest: number } | null>(null);
   let undoTimer: ReturnType<typeof setTimeout>;
 
   const cur = $derived(items[0]);
@@ -30,10 +36,15 @@
   const todo = $derived(cur && info ? info.categories.filter((c) => !done(cur.answers[c.id])) : []);
   const missing = $derived(todo.filter((c) => choice[c.id] === undefined));
 
-  function show(kept?: Record<string, string | null>) {
+  const within = $derived(cur ? cur.photos.filter((p) => !out.has(p.asset_id)) : []);
+  const optionName = (c: Category, ch: Choice | undefined) =>
+    ch && typeof ch === 'object' ? ch.create : c.options.find((o) => o.id === ch)?.name;
+
+  function show(kept?: Record<string, Choice>, keptOut?: Set<string>) {
     more = null;
     q = '';
-    large = false;
+    out = keptOut ?? new Set();
+    shown = 0;
     choice = kept ?? Object.fromEntries(Object.entries(items[0]?.answers ?? {}).filter(([, a]) => a.pick && !done(a)).map(([c, a]) => [c, a.pick]));
   }
 
@@ -69,15 +80,31 @@
   }
 
   async function save() {
-    if (!cur || saving || missing.length) return;
+    if (!cur || saving || missing.length || !within.length) return;
     saving = true;
-    const photo = cur;
+    const unit = cur;
+    const keptOut = out;
+    const saved = within;
     const kept = { ...choice };
     try {
-      const r = await api.post<any>('/api/sort/save', { asset_id: photo.asset_id, choices: kept });
-      if (r.failed.length) toast(`Immich didn't take ${r.failed.length} tag(s): ${r.failed[0].error}`, 'error');
-      else left--;
-      last = { action: r.action_id, photo, choice: kept };
+      const [choices, new_tags]: [Record<string, string | null>, Record<string, string>] = [{}, {}];
+      for (const c of todo) {
+        const ch = kept[c.id];
+        if (ch && typeof ch === 'object') new_tags[c.id] = ch.create;
+        else choices[c.id] = ch;
+      }
+      const r = await api.post<any>('/api/sort/save', { asset_ids: saved.map((p) => p.asset_id), choices, new_tags });
+      for (const n of r.created) {
+        info?.categories.find((c) => c.id === n.category_id)?.options.push({ id: n.id, name: n.name, photo_count: 0 });
+        kept[n.category_id] = n.id;
+      }
+      const failed = new Set(r.failed.map((x: any) => x.asset_id));
+      if (failed.size) toast(`Immich didn't take a tag for ${failed.size} photo(s): ${r.failed[0].error}`, 'error');
+      left -= saved.length - failed.size;
+      // Shots taken out of the group come up next, one by one.
+      const rest = unit.photos.filter((p) => keptOut.has(p.asset_id)).map((p) => ({ photos: [p], answers: p.answers, analysed: unit.analysed }));
+      items.splice(1, 0, ...rest);
+      last = { action: r.action_id, unit, choice: kept, out: keptOut, rest: saved.length - failed.size };
       clearTimeout(undoTimer);
       undoTimer = setTimeout(() => (last = null), 29000); // the server allows 30 s
       advance();
@@ -91,7 +118,7 @@
 
   function skip() {
     if (!cur || saving) return;
-    skipped++;
+    skipped += cur.photos.length;
     advance();
   }
 
@@ -102,9 +129,10 @@
     saving = true;
     try {
       await api.post('/api/sort/undo', { action_id: l.action });
-      items = [l.photo, ...items.filter((i) => i.asset_id !== l.photo.asset_id)];
-      left++;
-      show(l.choice);
+      const ids = new Set(l.unit.photos.map((p) => p.asset_id));
+      items = [l.unit, ...items.filter((i) => !i.photos.some((p) => ids.has(p.asset_id)))];
+      left += l.rest;
+      show(l.choice, l.out);
       refreshStatus();
     } catch (e: any) {
       toast(e.message, 'error');
@@ -113,7 +141,22 @@
     }
   }
 
-  function pick(c: string, t: string | null) {
+  // Taps on the strip show a shot and take it out, or put it back.
+  function toggleShot(i: number) {
+    const id = cur.photos[i].asset_id;
+    const s = new Set(out);
+    s.has(id) ? s.delete(id) : s.add(id);
+    out = s;
+    shown = i;
+  }
+
+  // Offer to create what was typed, unless a tag has exactly that name.
+  function creatable(c: Category): string {
+    const n = q.trim().replace(/\s+/g, ' ');
+    return n && !n.includes('/') && !c.options.some((o) => o.name.toLowerCase() === n.toLowerCase()) ? n : '';
+  }
+
+  function pick(c: string, t: Choice) {
     choice[c] = t;
     more = null;
     q = '';
@@ -124,7 +167,7 @@
     const ids = [...a.top];
     if (!ids.length) ids.push(...[...c.options].sort((x, y) => y.photo_count - x.photo_count).slice(0, 4).map((o) => o.id));
     const ch = choice[c.id];
-    if (ch && !ids.includes(ch)) ids.push(ch);
+    if (typeof ch === 'string' && !ids.includes(ch)) ids.push(ch);
     return ids.map((i) => c.options.find((o) => o.id === i)).filter((o) => !!o);
   }
 
@@ -135,7 +178,7 @@
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (k === 'enter' && !(e.target as HTMLElement).closest('button, a')) save();
     else if (k === 's') skip();
-    else if (k === 'escape') { large = false; more = null; }
+    else if (k === 'escape') more = null;
   }
 
   onMount(() => load(null));
@@ -168,9 +211,18 @@
   </div>
 {:else if info}
   <div class="sorter">
-    <button class="photo" aria-label="View full screen" onclick={() => (large = true)}>
-      {#key cur.asset_id}<img src="{cur.thumb}?size=preview" alt="" />{/key}
-    </button>
+    <div class="stage">
+      <div class="photo"><Photo thumb={cur.photos[shown].thumb} dim={out.has(cur.photos[shown].asset_id)} /></div>
+      {#if cur.photos.length > 1}
+        <div class="strip" role="group" aria-label="Similar shots">
+          {#each cur.photos as p, i (p.asset_id)}
+            <button class={['shot', { out: out.has(p.asset_id), shown: i === shown }]} aria-pressed={!out.has(p.asset_id)}
+              aria-label="Shot {i + 1}" onclick={() => toggleShot(i)}><img src={p.thumb} alt="" /><span aria-hidden="true">✓</span></button>
+          {/each}
+        </div>
+        <p class="muted small">{within.length} of {cur.photos.length} similar shots. Tap one to leave it out; it comes up next.</p>
+      {/if}
+    </div>
     <div class="cats">
       {#if !cur.analysed}
         <p class="muted small">No recommendations: either Immich's smart search hasn't processed this photo yet, or no tag in these categories has 3 photos.</p>
@@ -192,35 +244,36 @@
               {#each chips(c, a) as o (o.id)}
                 <button class={['chip', { on: choice[c.id] === o.id }]} aria-pressed={choice[c.id] === o.id} onclick={() => pick(c.id, o.id)}>{o.name}</button>
               {/each}
+              {#if choice[c.id] && typeof choice[c.id] === 'object'}<button class="chip on" aria-pressed="true">{optionName(c, choice[c.id])} <span class="new">new</span></button>{/if}
               <button class={['chip', { on: choice[c.id] === null }]} aria-pressed={choice[c.id] === null} onclick={() => pick(c.id, null)}>None</button>
               <button class="chip text" aria-expanded={more === c.id} onclick={() => { more = more === c.id ? null : c.id; q = ''; }}>{more === c.id ? 'Close' : `All ${c.options.length}…`}</button>
             </div>
             {#if more === c.id}
               <div class="all">
-                {#if c.options.length > 8}<input type="search" placeholder="Search {c.name}…" aria-label="Search {c.name}" bind:value={q} />{/if}
+                <input type="search" placeholder="Search, or type a new tag" aria-label="Search {c.name}" bind:value={q} />
                 <div class="chips">
                   {#each c.options.filter((o) => o.name.toLowerCase().includes(q.trim().toLowerCase())) as o (o.id)}
                     <button class={['chip', { on: choice[c.id] === o.id }]} onclick={() => pick(c.id, o.id)}>{o.name}</button>
-                  {:else}<span class="muted small">No tag matches</span>{/each}
+                  {/each}
+                  {#if creatable(c)}
+                    <button class="chip create" onclick={() => pick(c.id, { create: creatable(c) })}>+ Create “{creatable(c)}” in {c.name}</button>
+                  {/if}
                 </div>
               </div>
             {/if}
           {/if}
         </section>
       {/each}
-      <a class="muted small" href={cur.immich_url} target="_blank" rel="noopener">Open in Immich</a>
+      <a class="muted small" href={cur.photos[shown].immich_url} target="_blank" rel="noopener">Open in Immich</a>
     </div>
   </div>
   <div class="bar">
     <button onclick={skip} disabled={saving}>Skip</button>
-    <button class="primary" onclick={save} disabled={saving || missing.length > 0}>
-      {missing.length ? `Pick ${missing.map((c) => c.name).join(', ')}` : 'Save & next'}
+    <button class="primary" onclick={save} disabled={saving || missing.length > 0 || !within.length}>
+      {missing.length ? `Pick ${missing.map((c) => c.name).join(', ')}` : cur.photos.length > 1 ? `Save ${within.length} photo${within.length === 1 ? '' : 's'}` : 'Save & next'}
     </button>
   </div>
-  {#each items.slice(1, 3) as p (p.asset_id)}<img hidden src="{p.thumb}?size=preview" alt="" />{/each}
-  {#if large}
-    <button class="large" aria-label="Close full screen" onclick={() => (large = false)}><img src="{cur.thumb}?size=preview" alt="" /></button>
-  {/if}
+  {#each items.slice(1, 3) as u (u.photos[0].asset_id)}<img hidden src="{u.photos[0].thumb}?size=preview" alt="" />{/each}
 {/if}
 
 <style>
@@ -230,8 +283,18 @@
   .err { color: var(--bad); }
   .small { font-size: .85rem; }
   .sorter { display: grid; grid-template-columns: minmax(0, 3fr) minmax(280px, 2fr); gap: 1.25rem; padding-bottom: 5rem; }
-  .photo { padding: 0; border: none; border-radius: var(--radius); background: var(--panel); height: calc(100vh - 14rem); min-height: 240px; cursor: zoom-in; position: sticky; top: 76px; }
-  .photo img, .large img { width: 100%; height: 100%; object-fit: contain; display: block; }
+  .stage { align-self: start; position: sticky; top: 76px; min-width: 0; }
+  .photo { height: calc(100vh - 17rem); min-height: 240px; }
+  .stage p { margin: .3rem 0 0; }
+  .strip { display: flex; gap: 6px; overflow-x: auto; padding: .5rem 0 .2rem; }
+  .shot { position: relative; flex: none; height: 60px; min-width: 44px; padding: 0; border-radius: 8px; overflow: hidden; border: 2px solid transparent; touch-action: manipulation; }
+  .shot img { height: 100%; width: auto; display: block; }
+  .shot.shown { border-color: var(--primary); }
+  .shot span { position: absolute; right: 3px; bottom: 3px; width: 18px; height: 18px; border-radius: 50%; background: var(--primary); color: var(--primary-fg); font-size: 11px; line-height: 18px; }
+  .shot.out img { opacity: .3; }
+  .shot.out span { display: none; }
+  .new { font-size: .75rem; font-weight: 400; opacity: .8; }
+  .create { border-style: dashed; border-color: var(--primary); color: var(--primary); }
   section { margin-bottom: 1rem; }
   h2 { margin: 0 0 .4rem; font-size: 1rem; }
   .note { font-weight: 400; font-size: .8rem; margin-left: .35rem; }
@@ -248,10 +311,10 @@
     padding: .75rem 1rem calc(.75rem + env(safe-area-inset-bottom)); background: var(--card); border-top: 1px solid var(--border);
   }
   .bar button { min-height: 52px; border-radius: 14px; font-size: 1.05rem; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .large { position: fixed; inset: 0; z-index: 50; background: #000; border: none; border-radius: 0; padding: 0; cursor: zoom-out; }
   @media (max-width: 800px) {
     .sorter { grid-template-columns: minmax(0, 1fr); gap: .75rem; }
-    .photo { height: 38vh; min-height: 180px; position: static; }
+    .stage { position: static; }
+    .photo { height: 36vh; min-height: 180px; }
     .bar { left: 0; bottom: var(--tabs); padding-bottom: .75rem; }
   }
 </style>

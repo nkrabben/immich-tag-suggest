@@ -30,6 +30,8 @@ log = logging.getLogger(__name__)
 # Placeholder tag id for a {Tag}/suggested tag that doesn't exist in Immich
 # yet (dry run never creates tags). Resolved on Apply.
 PLACEHOLDER_PREFIX = "@suggested:"
+# Likewise for a new tag made while sorting: "@new:<parent tag id>:<name>".
+NEW_TAG_PREFIX = "@new:"
 APPLY_BATCH = 100
 
 
@@ -39,6 +41,18 @@ class SafetyError(RuntimeError):
 
 def placeholder(tracked_tag_id: int) -> str:
     return f"{PLACEHOLDER_PREFIX}{tracked_tag_id}"
+
+
+def new_tag(parent_id: str, name: str) -> str:
+    return f"{NEW_TAG_PREFIX}{parent_id}:{name}"
+
+
+def split_new_tag(tag_id: str) -> tuple[str, str] | None:
+    """(parent id, name) of a tag that is still to be created, else None."""
+    if not tag_id.startswith(NEW_TAG_PREFIX):
+        return None
+    parent, _, name = tag_id.removeprefix(NEW_TAG_PREFIX).partition(":")
+    return parent, name
 
 
 class Writer:
@@ -70,6 +84,20 @@ class Writer:
         created = self.api.create_tag("suggested", parent_id=tag.immich_tag_id)
         tag.suggested_tag_id = created["id"]
         return tag.suggested_tag_id
+
+    def child_tag_id(self, s: Session, parent_id: str, name: str) -> str:
+        """The Immich id of parent/name, creating the tag when live."""
+        if self.dry_run(s):
+            return new_tag(parent_id, name)
+        self._check_owner_known(s)
+        return self._find_or_create(parent_id, name)
+
+    def _find_or_create(self, parent_id: str, name: str) -> str:
+        # Look first: it may have been made in Immich since, or by an earlier queued photo.
+        for t in self.api.list_tags():
+            if t.get("parentId") == parent_id and t.get("name", "").lower() == name.lower():
+                return t["id"]
+        return self.api.create_tag(name, parent_id=parent_id)["id"]
 
     def request(
         self,
@@ -159,8 +187,21 @@ class Writer:
                         log.warning("immich write failed: %s asset=%s tag=%s: %s", kind, r.asset_id, tag_id, r.error_text)
 
     def _resolve_placeholders(self, s: Session, rows: list[PendingWrite]) -> None:
+        made: dict[str, str] = {}
+        failed: dict[str, str] = {}
         for r in rows:
-            if r.immich_tag_id.startswith(PLACEHOLDER_PREFIX):
+            if new := split_new_tag(r.immich_tag_id):
+                key = r.immich_tag_id
+                if key not in made and key not in failed:
+                    try:
+                        made[key] = self._find_or_create(*new)
+                    except ImmichError as e:
+                        failed[key] = f"couldn't create the tag: {e}"
+                if key in made:
+                    r.immich_tag_id = made[key]
+                else:
+                    r.status, r.error_text = "failed", failed[key]
+            elif r.immich_tag_id.startswith(PLACEHOLDER_PREFIX):
                 tag = s.get(TrackedTag, int(r.immich_tag_id.removeprefix(PLACEHOLDER_PREFIX)))
                 if tag is None or tag.status != "active":
                     r.status, r.error_text = "failed", "tracked tag no longer exists"
