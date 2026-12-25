@@ -202,6 +202,41 @@ def test_phone_menu_and_review_dock(server, phone):
     assert settle(server, 0)["rejected"] == 0
 
 
+def test_grid_never_crops_and_large_view_is_about_one_photo(server, phone):
+    page = phone
+    page.goto(f"{server['base']}/review?tag={server['tag']}")
+    tiles = page.locator(".tile")
+    tiles.first.wait_for()
+    # Portrait and landscape test images: each tile takes its photo's exact shape.
+    crop = """() => [...document.querySelectorAll('.tile')].slice(0, 12).map(t => {
+        const i = t.querySelector('img'), b = t.getBoundingClientRect();
+        return i.naturalHeight ? Math.abs(b.width / b.height - i.naturalWidth / i.naturalHeight) : 9 })"""
+    page.wait_for_function(f"({crop})().every(d => d < 0.03)")
+    shot(page, "phone-grid")
+
+    # Select two, look at a third, reject it: only that one goes, the selection stays.
+    tiles.nth(0).tap()
+    tiles.nth(1).tap()
+    third = tiles.nth(2).get_attribute("data-asset")
+    tiles.nth(2).tap()
+    tiles.nth(2).tap()
+    big = page.locator(".fast .big")
+    big.wait_for()
+    assert third in big.get_attribute("src") and "size=preview" in big.get_attribute("src")
+    fit = big.bounding_box()["width"]
+    page.get_by_label("Zoom in").tap()
+    page.get_by_label("Fit to screen").wait_for()
+    assert big.bounding_box()["width"] >= 1.9 * fit * 0.9
+    shot(page, "phone-zoom")
+    page.get_by_label("Fit to screen").tap()
+    page.get_by_label("Zoom in").wait_for()
+    page.locator(".fast").get_by_role("button", name="Reject").tap()
+    assert settle(server, 1)["rejected"] == 1
+    page.locator(".fast").get_by_role("button", name="Close").tap()
+    assert page.locator(".dock").get_by_text("2 selected").is_visible()
+    assert page.locator(f"[data-asset='{third}']").count() == 0
+
+
 def test_phone_settings_connection_and_servers(server, phone, pg):
     page = phone
     page.goto(server["base"] + "/settings")

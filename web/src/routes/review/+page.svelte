@@ -51,7 +51,8 @@
   const reviewed = $derived(counts.accepted + counts.rejected);
   const total = $derived(counts.pending + counts.accepted + counts.rejected);
   const current = $derived(items[cursor]);
-  const targets = $derived(selected.size ? items.filter((i) => selected.has(i.id)) : current ? [current] : []);
+  // In the large view a decision is about the photo on screen, never the grid selection behind it.
+  const targets = $derived(!fast && selected.size ? items.filter((i) => selected.has(i.id)) : current ? [current] : []);
   const acceptLabel = $derived(
     targets.length && targets.every((t) => !t.writable) ? 'Match' : targets.some((t) => !t.writable) ? 'Accept / Match' : 'Accept'
   );
@@ -116,7 +117,7 @@
     const ids = new Set(ts.map((t) => t.id));
     // Optimistic: drop them from the grid now, put them back on failure.
     items = items.filter((i) => !ids.has(i.id));
-    selected = new Set();
+    selected = new Set([...selected].filter((id) => !ids.has(id)));
     cursor = Math.min(cursor, Math.max(0, items.length - 1));
     counts.pending -= ts.length;
     counts[decision === 'accept' ? 'accepted' : 'rejected'] += ts.length;
@@ -174,8 +175,46 @@
     if (it?.immich_url) window.open(it.immich_url, '_blank', 'noopener');
   }
 
+  function view(i: number) {
+    cursor = i;
+    fast = true;
+  }
+
+  // Large view: tap to zoom in on that spot, tap again to fit the screen.
+  let zoom = $state<number | null>(null); // image width in px; null = fit
+  let scroller = $state<HTMLElement>();
+  $effect(() => {
+    void current?.id;
+    void fast;
+    zoom = null;
+  });
+
+  async function toggleZoom(e: MouseEvent) {
+    const im = (e.currentTarget as HTMLElement).querySelector('img');
+    if (zoom != null || !im?.naturalWidth || !scroller) {
+      zoom = null;
+      return;
+    }
+    const box = im.getBoundingClientRect(); // letterboxed: the photo is centred inside it
+    const k = Math.min(box.width / im.naturalWidth, box.height / im.naturalHeight);
+    const [w, h] = [im.naturalWidth * k, im.naturalHeight * k];
+    const at = (p: number) => Math.max(0, Math.min(1, p));
+    // Keyboard activation has no position (0, 0): zoom to the middle.
+    const fx = e.detail ? at((e.clientX - box.left - (box.width - w) / 2) / w) : 0.5;
+    const fy = e.detail ? at((e.clientY - box.top - (box.height - h) / 2) / h) : 0.5;
+    zoom = Math.max(im.naturalWidth, w * 2);
+    await tick();
+    scroller.scrollTo(fx * zoom - scroller.clientWidth / 2, fy * zoom * (h / w) - scroller.clientHeight / 2);
+  }
+
+  // Double taps are spotted here because phones don't fire dblclick reliably. The
+  // second tap also undoes the first one's (de)selection, so viewing changes nothing.
+  let lastTap = { id: 0, at: 0 };
+
   function click(e: MouseEvent, i: number) {
     const id = items[i].id;
+    const double = !e.shiftKey && lastTap.id === id && e.timeStamp - lastTap.at < 400;
+    lastTap = { id: double ? 0 : id, at: e.timeStamp };
     const s = new Set(selected);
     if (e.shiftKey && anchor != null) {
       const [a, b] = anchor < i ? [anchor, i] : [i, anchor];
@@ -188,6 +227,7 @@
     anchor = i;
     cursor = i;
     selected = s;
+    if (double) view(i);
   }
 
   function selectAll() {
@@ -297,7 +337,7 @@
   <div class="card empty">No tracked tags yet. <a href="/tags">Track a tag</a>, then run a scan from the <a href="/">dashboard</a>.</div>
 {:else}
   <p class="muted hint keys">
-    Click to select, shift-click for a range. <kbd>A</kbd> accept · <kbd>R</kbd> reject · <kbd>O</kbd> open in Immich ·
+    Click to select, shift-click for a range, double-click to view large. <kbd>A</kbd> accept · <kbd>R</kbd> reject · <kbd>O</kbd> open in Immich ·
     <kbd>F</kbd> fast mode · arrows move · <kbd>Ctrl</kbd>+<kbd>Z</kbd> undo
   </p>
   <p class="muted hint touch">Tap photos to select them. Double-tap to view one large.</p>
@@ -309,7 +349,6 @@
         style="--r: {ratios[it.asset_id] ?? 1.33}"
         data-asset={it.asset_id}
         onclick={(e) => click(e, i)}
-        ondblclick={() => { cursor = i; fast = true; }}
       >
         <img
           src={it.thumb}
@@ -373,7 +412,11 @@
       <button onclick={() => (fast = false)}>Close <kbd>Esc</kbd></button>
     </div>
     <div class="stage">
-      <img class="big" src="{current.thumb}?size=preview" alt="" />
+      <div class={["scroller", { zoomed: zoom != null }]} bind:this={scroller}>
+        <button class="zoom" aria-label={zoom == null ? 'Zoom in' : 'Fit to screen'} onclick={toggleZoom}>
+          <img class="big" src="{current.thumb}?size=preview" alt="" style:width={zoom == null ? null : `${zoom}px`} />
+        </button>
+      </div>
       <button class="step prev" aria-label="Previous photo" disabled={cursor === 0} onclick={() => move(cursor - 1)}>‹</button>
       <button class="step next" aria-label="Next photo" disabled={cursor >= items.length - 1} onclick={() => move(cursor + 1)}>›</button>
     </div>
@@ -409,11 +452,14 @@
   .choice .reject { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 45%, transparent); }
   .choice kbd { opacity: .7; font-weight: 400; }
   .empty { margin-top: 1rem; text-align: center; padding: 2rem; }
-  .grid { display: flex; flex-wrap: wrap; gap: 4px; --h: 180px; }
+  .grid { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 4px; --h: 180px; }
   .grid::after { content: ''; flex-grow: 999999; } /* keep the last row from stretching */
+  /* Width and growth are both proportional to the photo's shape, so every tile in a row
+     ends up the same height with nothing cropped. --h is the minimum row height. */
   .tile {
-    position: relative; height: var(--h); flex-grow: var(--r); width: calc(var(--r) * var(--h)); padding: 0; border: none; border-radius: 6px; overflow: hidden;
-    background: var(--panel); cursor: pointer;
+    position: relative; flex: var(--r) 1 calc(var(--r) * var(--h)); min-width: 0; aspect-ratio: var(--r);
+    border-radius: 6px; overflow: hidden; background: var(--panel);
+    padding: 0; border: none; cursor: pointer; touch-action: manipulation;
   }
   .tile img { width: 100%; height: 100%; object-fit: cover; display: block; transition: transform .1s; }
   .tile.selected img { transform: scale(.88); border-radius: 8px; }
@@ -440,7 +486,12 @@
   .fast .muted { color: #aaa; }
   .fast .pill { background: #333; color: #eee; }
   .stage { flex: 1; min-height: 0; position: relative; margin: .75rem 0; }
+  .scroller { position: absolute; inset: 0; overflow: hidden; }
+  .scroller.zoomed { overflow: auto; }
+  .fast .zoom { display: block; width: 100%; height: 100%; padding: 0; border: none; border-radius: 0; background: none; cursor: zoom-in; }
+  .fast .zoomed .zoom { width: max-content; height: max-content; min-width: 100%; min-height: 100%; cursor: zoom-out; }
   .big { width: 100%; height: 100%; object-fit: contain; display: block; }
+  .zoomed .big { height: auto; max-width: none; margin: auto; }
   .fast .step {
     position: absolute; top: 50%; transform: translateY(-50%); width: 48px; height: 72px; padding: 0; border: none;
     border-radius: 12px; background: #0008; font-size: 2rem; line-height: 1;
