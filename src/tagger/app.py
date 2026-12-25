@@ -14,7 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from itsdangerous import TimestampSigner
 
 from . import config
-from .api import admin, auth, connection, review, runs, servers, tags
+from .api import admin, auth, connection, review, runs, servers, sort, tags
 from .api.context import Ctx, build
 from .immich_api import ImmichError
 from .immich_db import SchemaError
@@ -59,7 +59,8 @@ def create_app(cfg: config.Config | None = None, ctx: Ctx | None = None,
 
     app.state.ctx = ctx
     app.state.signer = TimestampSigner(auth.load_secret(cfg.data_dir))
-    for r in (auth.router, runs.router, tags.router, review.router, admin.router, connection.router, servers.router):
+    for r in (auth.router, runs.router, tags.router, review.router, admin.router, connection.router, servers.router,
+              sort.router):
         app.include_router(r)
 
     if web_dir and (web_dir / "index.html").exists():

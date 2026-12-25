@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select, update
 
 from .. import scheduler as sched
-from ..state import PendingWrite, TrackedTag, all_settings, get_setting, set_setting
+from ..state import DiscoveredTag, PendingWrite, TrackedTag, all_settings, get_setting, set_setting
 from ..writes import SafetyError
 from .context import Ctx, get_ctx
 
@@ -32,7 +32,8 @@ def pending_writes(status: str = "queued", limit: int = 200, before: int | None 
         more = len(rows) > limit
         rows = rows[:limit]
         total = s.scalar(select(func.count()).select_from(PendingWrite).where(PendingWrite.status == status))
-        names = {**dict(s.execute(select(TrackedTag.immich_tag_id, TrackedTag.name)).all()),
+        names = {**dict(s.execute(select(DiscoveredTag.immich_tag_id, DiscoveredTag.name)).all()),
+                 **dict(s.execute(select(TrackedTag.immich_tag_id, TrackedTag.name)).all()),
                  **{k: f"{v}/suggested" for k, v in s.execute(
                      select(TrackedTag.suggested_tag_id, TrackedTag.name)).all() if k}}
         return {

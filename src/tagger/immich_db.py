@@ -297,6 +297,37 @@ class ImmichDB:
         ).fetchall()
         return {r[0] for r in rows}
 
+    def tag_links(self, owner_id: str, tag_ids: Sequence[str]) -> list[tuple[str, str]]:
+        """(tag_id, asset_id) for eligible assets directly carrying these tags of the owner's."""
+        if not tag_ids:
+            return []
+        s = self.s
+        q = sql.SQL(
+            """SELECT t.{tid}::text, {a_id}::text
+                 FROM {tag} t JOIN {ta} ta ON ta.{ta_tag} = t.{tid}
+                 JOIN {asset_user} ON {a_id} = ta.{ta_asset}
+                WHERE t.{tid} = ANY(%(tags)s) AND t.{uid} = %(owner)s AND {elig}"""
+        ).format(
+            tid=sql.Identifier(s.cols["tag"]["id"]), uid=sql.Identifier(s.cols["tag"]["user_id"]),
+            tag=s.t("tag"), ta=s.t("tag_asset"),
+            ta_tag=sql.Identifier(s.cols["tag_asset"]["tag_id"]),
+            ta_asset=sql.Identifier(s.cols["tag_asset"]["asset_id"]),
+            asset_user=self._asset_join_user(), a_id=s.c("asset", "id", "a"), elig=self._eligible(),
+        )
+        return self.conn.execute(q, {"tags": [uuid.UUID(t) for t in tag_ids], "owner": owner_id}).fetchall()
+
+    def created_at(self, owner_id: str, asset_ids: Iterable[str]) -> dict[str, str]:
+        """{asset_id: when it was added (sortable text)}, this owner's assets only."""
+        ids = [uuid.UUID(a) for a in asset_ids]
+        if not ids:
+            return {}
+        s = self.s
+        q = sql.SQL(
+            """SELECT {id}::text, to_char({created} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US')
+                 FROM {t} WHERE {id} = ANY(%(ids)s) AND {o} = %(owner)s"""
+        ).format(id=s.c("asset", "id"), created=s.c("asset", "created_at"), t=s.t("asset"), o=s.c("asset", "owner_id"))
+        return dict(self.conn.execute(q, {"ids": ids, "owner": owner_id}).fetchall())
+
     # ---- assets & embeddings --------------------------------------------------
 
     def eligible_embedded_assets(self) -> dict[str, str]:

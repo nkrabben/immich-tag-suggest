@@ -7,7 +7,7 @@ from datetime import timedelta
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
-from .state import ActionLog, Decision, PendingWrite, Suggestion, TrackedTag, utcnow
+from .state import ActionLog, Decision, PendingWrite, SortAnswer, Suggestion, TrackedTag, utcnow
 from .writes import Writer
 
 UNDO_WINDOW = timedelta(seconds=30)
@@ -65,10 +65,11 @@ def decide(s: Session, writer: Writer, ids: list[int], decision: str) -> dict:
     }
 
 
-def undo(s: Session, writer: Writer) -> dict:
-    """Undo the most recent action, only within UNDO_WINDOW of it."""
+def undo(s: Session, writer: Writer, action_id: int | None = None) -> dict:
+    """Undo the most recent action, only within UNDO_WINDOW of it. action_id:
+    only if that is still the most recent one."""
     action = s.scalar(select(ActionLog).order_by(ActionLog.id.desc()).limit(1))
-    if action is None or action.undone or utcnow() - action.created_at > UNDO_WINDOW:
+    if action is None or action_id not in (None, action.id) or action.undone or utcnow() - action.created_at > UNDO_WINDOW:
         raise UndoUnavailable("nothing to undo (only the last action, within 30 s)")
 
     sugg = list(s.scalars(select(Suggestion).where(Suggestion.id.in_(action.suggestion_ids))))
@@ -81,6 +82,7 @@ def undo(s: Session, writer: Writer) -> dict:
             )
         )
         sg.status, sg.decided_at = "pending", None
+    s.execute(delete(SortAnswer).where(SortAnswer.action_id == action.id))
 
     reverted = 0
     for w in action.writes_performed:
