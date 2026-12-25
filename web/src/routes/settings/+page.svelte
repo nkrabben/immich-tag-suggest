@@ -4,6 +4,7 @@
   import { refreshStatus, toast } from '$lib/stores.svelte';
   import Connection from '$lib/Connection.svelte';
   import Servers from '$lib/Servers.svelte';
+  import Sorting from '$lib/Sorting.svelte';
 
   type Settings = { schedule_cron: string; timezone: string | null; show_suggested_in_immich: boolean; auto_track_min_photos: number | null;
     dry_run: boolean; exclude_tags: { id: string; name: string }[]; env: { dry_run_forced: boolean; immich_url: string; immich_public_url: string; api_key_set: boolean } };
@@ -161,6 +162,7 @@
     {/if}
   </section>
 
+  <Sorting />
   <Connection />
   <Servers />
 {/if}
