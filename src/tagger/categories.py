@@ -276,7 +276,10 @@ def scope(s: Session, db: ImmichDB, owner: str, category: str | None = None, yea
         if found is None:
             return None
         source, cats = found
-        return Scope(source.value, cats, db.taken_at(owner, db.tag_asset_ids(owner, source.id, include_descendants=True)), tags,
+        photos = db.taken_at(owner, db.tag_asset_ids(owner, source.id, include_descendants=True))
+        for a in _skipped(s, db, owner, tags, source.id):
+            photos.pop(a, None)
+        return Scope(source.value, cats, photos, tags,
                      source.id if (get_setting(s, "sort") or {}).get("untag", True) else None)
     cats = every_category(s, tags, category)
     if not cats:
@@ -285,6 +288,17 @@ def scope(s: Session, db: ImmichDB, owner: str, category: str | None = None, yea
     if year:
         photos = {a: t for a, t in photos.items() if t[:4] == year}
     return Scope(f"No {cats[0].name}" + (f", {year}" if year else ""), cats, photos, tags)
+
+
+def _skipped(s: Session, db: ImmichDB, owner: str, tags: dict[str, ImmichTag], source: str) -> set[str]:
+    """Photos with a tag the user skips everywhere. The tag being sorted doesn't
+    count as one: skipping "Inbox" for suggestions mustn't leave nothing to sort."""
+    skip: set[str] = set()
+    for t in get_setting(s, "exclude_tags") or []:
+        if t["id"] in tags:
+            skip |= _below(tags, t["id"]) | {t["id"]}
+    skip -= _below(tags, source) | {source}
+    return {a for _, a in db.tag_links(owner, sorted(skip))}
 
 
 def every_category(s: Session, tags: dict[str, ImmichTag], only: str | None = None) -> list[Category]:
@@ -296,7 +310,7 @@ def every_category(s: Session, tags: dict[str, ImmichTag], only: str | None = No
 
 
 def own_photos(s: Session, db: ImmichDB, owner: str) -> dict[str, str]:
-    """The owner's photos, without those the user keeps out of suggestions."""
+    """The owner's photos, without those the user skips."""
     photos = db.taken_at(owner)
     for a in Runner.excluded_assets(s, db, owner):
         photos.pop(a, None)

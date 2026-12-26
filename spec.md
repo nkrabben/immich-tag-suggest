@@ -583,7 +583,9 @@ fixture embeddings), Playwright smoke test for Review.
   Photos carrying any listed tag, or a child of one, are never suggested for
   any tracked tag. Saving the list expires pending suggestions it covers;
   removing a tag from it re-checks old photos on the next run. Only the tag
-  owner's own tags can be listed (never */suggested).
+  owner's own tags can be listed (never */suggested). Since 2026-12-26 (user's
+  request) such photos are skipped in Sort too, as in coverage, gaps and
+  mistakes; the tag being sorted never counts as skipped there.
 - Config in the app (user's request, 2026-12-25): connection, timezone and
   login password are editable in Settings; .env gives defaults and only the
   Docker-level values (mounts, network, port) must be there. DRY_RUN locks the

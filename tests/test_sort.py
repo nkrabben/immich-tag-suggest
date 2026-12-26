@@ -352,6 +352,30 @@ def test_grid_and_picked_photos(sc, sw):
     assert sc.post("/api/sort/picked", json={"asset_ids": []}).status_code == 422
 
 
+def test_skipped_tags_leave_the_list(sc, sw, pg):
+    configure(sc, sw, cats=("Place",), untag=True)
+    skip = lambda *t: sc.put("/api/settings", json={"exclude_tag_ids": [sw.tags[x] for x in t]})  # noqa: E731
+    ids = [a for a, _ in sc.get("/api/sort/all").json()["photos"][:2]]
+    with pg.connect("sortworld") as c:  # one photo tagged with a child of the skipped tag, one with the tag
+        c.cursor().executemany("INSERT INTO tag_asset VALUES (%s, %s)",
+                               [(ids[0], sw.tags["Outer/Inner"]), (ids[1], sw.tags["Outer"])])
+        try:
+            total = sc.get("/api/coverage").json()["total"]
+            assert skip("Outer").status_code == 200
+            d = sc.get("/api/sort").json()
+            assert d["left"] == d["total"] == 58 and not {aid(i) for i in d["items"]} & set(ids)
+            assert sc.get("/api/sort/left").json()["left"] == 58
+            assert sc.get("/api/coverage").json()["total"] == total - 2
+            assert sc.post("/api/sort/save", json={"asset_ids": ids[:1], "choices": {}}).status_code == 409
+            # Skipping the sorted tag as well doesn't empty the list, nor undo the other skip.
+            skip("Outer", "Inbox")
+            assert sc.get("/api/sort").json()["left"] == 58
+            skip()
+            assert sc.get("/api/sort").json()["left"] == 60
+        finally:
+            c.execute('DELETE FROM tag_asset WHERE "tagsId" = ANY(%s::uuid[])', ([sw.tags["Outer"], sw.tags["Outer/Inner"]],))
+
+
 def test_groups(sc, sw):
     configure(sc, sw, tag="Burst")
     b = sw.burst

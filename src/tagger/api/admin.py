@@ -91,7 +91,7 @@ class SettingsIn(BaseModel):
     show_suggested_in_immich: bool | None = None
     auto_track_min_photos: int | None = Field(default=None, ge=1)  # explicit null = off
     dry_run: bool | None = None
-    # Immich tag ids (the tag owner's); photos with these tags are never suggested.
+    # Immich tag ids (the tag owner's); photos with these tags are skipped everywhere.
     exclude_tag_ids: list[str] | None = Field(default=None, max_length=200)
     # Required when turning dry run off with changes queued (spec §3).
     queued_writes: Literal["apply", "discard"] | None = None

@@ -196,9 +196,11 @@ the categories in Settings → Sorting.
   itself goes: a photo listed because of a child tag keeps that one. Photos that
   were already sorted keep the tag until you tap "Remove it" on the Sort page.
   Can be turned off in Settings → Sorting.
-- Only your own photos on the main server are listed. Settings → "Never suggest
-  photos with these tags" doesn't apply to the starting tag's photos, because you
-  picked that tag. It does apply to coverage, gaps and mistakes.
+- Only your own photos on the main server are listed.
+- **Skipping photos:** photos with a tag listed under Settings → Sorting → "Skip
+  photos with these tags" (or a child of one) are left out of everything: Sort,
+  suggestions, coverage, gaps and mistakes. If you list the starting tag itself,
+  Sort still shows its photos.
 
 ### Coverage
 

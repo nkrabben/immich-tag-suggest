@@ -336,6 +336,11 @@ def test_other_pages_render(server, page, world):
     page.get_by_label("Add excluded tag").fill("Anim")
     page.locator(".found").get_by_role("button", name="Animals", exact=True).click()
     page.get_by_role("button", name="Remove Animals").wait_for()
+    page.goto(base + "/settings/sorting")  # the same list is there too
+    page.get_by_role("button", name="Remove Animals").wait_for()
+    if SHOTS:
+        page.locator("#skip").scroll_into_view_if_needed()
+        page.screenshot(path=str(SHOTS / "skip.png"))
     assert [t["name"] for t in server["http"].get("/api/settings").json()["exclude_tags"]] == ["Animals"]
     page.get_by_role("button", name="Remove Animals").click()
     page.get_by_role("button", name="Remove Animals").wait_for(state="detached")
