@@ -577,6 +577,16 @@ def test_excluded_tag_photos_are_never_suggested(client, live):
         c.post("/api/runs", json={}); _wait(c)
         assert {status(a) for a in hide} == {"pending"}
 
+        # Locked photos: the same, both ways.
+        live.su.execute("UPDATE asset SET visibility = 'locked' WHERE id = %s", (hide[0],))
+        assert c.put("/api/settings", json={"skip_locked": True}).json()["expired"] >= 1
+        c.post("/api/runs", json={"full": True}); _wait(c)
+        locked = {r[0] for r in live.su.execute("SELECT id::text FROM asset WHERE visibility = 'locked'")}
+        assert all((status(h) == "expired") == (h in locked) for h in hide)
+        c.put("/api/settings", json={"skip_locked": False})
+        c.post("/api/runs", json={}); _wait(c)
+        assert status(hide[0]) == "pending"
+
         # A tag renamed in Immich keeps its place in the list, with the new name.
         c.put("/api/settings", json={"exclude_tag_ids": [priv]})
         live.su.execute("UPDATE tag SET value = 'Secret' WHERE id = %s", (priv,))

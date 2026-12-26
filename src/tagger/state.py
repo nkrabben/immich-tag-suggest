@@ -243,6 +243,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # suggested, not sorted, not counted in coverage or mistakes.
     # [{"id": immich_tag_id, "name": ...}]; names refreshed each run.
     "exclude_tags": [],
+    "skip_locked": False,  # likewise for photos in the locked folder
     # Sort: photos with tag_id get a tag from each category (a parent tag), or
     # several from those in multi_ids. untag: then tag_id itself is removed.
     "sort": {"tag_id": None, "category_ids": [], "multi_ids": [], "untag": True},

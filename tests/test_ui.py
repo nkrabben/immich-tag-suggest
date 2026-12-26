@@ -341,6 +341,9 @@ def test_other_pages_render(server, page, world):
     if SHOTS:
         page.locator("#skip").scroll_into_view_if_needed()
         page.screenshot(path=str(SHOTS / "skip.png"))
+    page.get_by_label("Photos in the locked folder").check()
+    page.get_by_text("Saved").first.wait_for()
+    assert server["http"].get("/api/settings").json()["skip_locked"] is True
     assert [t["name"] for t in server["http"].get("/api/settings").json()["exclude_tags"]] == ["Animals"]
     page.get_by_role("button", name="Remove Animals").click()
     page.get_by_role("button", name="Remove Animals").wait_for(state="detached")

@@ -458,6 +458,38 @@ def test_coverage_and_sorting_a_gap(sc, sw, pg):
     r = sc.post("/api/sort/save", json={"asset_ids": [a], "choices": {place: None}, "category": place})
     assert r.status_code == 200
     assert sc.get("/api/coverage").json()["covered"][place] == 241  # "None" counts as done
+    # A tag deeper inside counts for every parent above it, in the gaps as well.
+    b = aid(d["items"][1])
+    paris, abroad, outer = sw.tags["Place/Abroad/Paris"], sw.tags["Place/Abroad"], sw.tags["Outer"]
+    with pg.connect("sortworld") as c:
+        c.cursor().executemany("INSERT INTO tag_asset VALUES (%s, %s)", [(b, paris), (b, sw.tags["Outer/Inner/Leaf"])])
+        try:
+            got = sc.get("/api/coverage").json()["covered"]
+            assert (got[place], got[abroad], got[outer]) == (242, 1, 1)
+            assert sc.get(f"/api/coverage/{place}").json()["missing"] == 64
+            assert sc.get(f"/api/coverage/{outer}").json()["missing"] == 305  # only parents inside: measured, not sortable
+            assert sc.get("/api/sort/all", params={"category": place}).json()["left"] == 64
+        finally:
+            c.execute('DELETE FROM tag_asset WHERE "assetsId" = %s AND "tagsId" = ANY(%s::uuid[])', (b, [paris, sw.tags["Outer/Inner/Leaf"]]))
+    # Queued, a new tag counts for the parents above too.
+    sc.post("/api/sort/save", json={"asset_ids": [b], "new_tags": {abroad: "Rome"}, "category": abroad})
+    got = sc.get("/api/coverage").json()["covered"]
+    assert (got[place], got[abroad]) == (242, 1)
+    # Locked photos can be skipped everywhere.
+    with pg.connect("sortworld") as c:
+        vis = "UPDATE asset SET visibility = %s WHERE id = %s"
+        c.execute(vis, ("locked", b))
+        try:
+            configure(sc, sw)
+            assert sc.get("/api/sort/left").json()["left"] == 60 or b in sw.burst.values()
+            n = sc.get("/api/sort/left").json()["left"]
+            assert sc.put("/api/settings", json={"skip_locked": True}).json()["skip_locked"] is True
+            assert sc.get("/api/coverage").json()["total"] == 305
+            assert sc.get("/api/sort/left").json()["left"] == n - (b in sw.truth)
+            sc.put("/api/settings", json={"skip_locked": False})
+            assert sc.get("/api/coverage").json()["total"] == 306
+        finally:
+            c.execute(vis, ("timeline", b))
     # Photos kept out of suggestions are kept out of the gaps too.
     sc.put("/api/settings", json={"exclude_tag_ids": [sw.tags["Burst"]]})
     assert sc.get("/api/coverage").json()["total"] == 300

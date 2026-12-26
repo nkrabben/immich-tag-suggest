@@ -197,15 +197,17 @@ the categories in Settings → Sorting.
   were already sorted keep the tag until you tap "Remove it" on the Sort page.
   Can be turned off in Settings → Sorting.
 - Only your own photos on the main server are listed.
-- **Skipping photos:** photos with a tag listed under Settings → Sorting → "Skip
-  photos with these tags" (or a child of one) are left out of everything: Sort,
-  suggestions, coverage, gaps and mistakes. If you list the starting tag itself,
+- **Skipping photos:** Settings → Sorting → "Photos to skip" takes any number of
+  tags (their child tags count too), and the locked folder. Those photos are left
+  out of everything: Sort, suggestions, coverage, gaps and mistakes. Skipping
+  locked photos makes sense: Immich usually refuses to tag them through its API. If you list the starting tag itself,
   Sort still shows its photos.
 
 ### Coverage
 
-Tags shows, for each category, the share of your photos that have one of its
-tags or were marked "None". A category's page lists the gaps by year; tap one
+Tags shows, for each category, the share of your photos that have a tag
+anywhere inside it or were marked "None". A photo tagged `Place/Abroad/Paris`
+counts for `Place/Abroad` and for `Place`. A category's page lists the gaps by year; tap one
 to sort just those photos.
 
 ### Empty tags

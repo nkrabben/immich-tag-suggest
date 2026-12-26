@@ -586,6 +586,7 @@ fixture embeddings), Playwright smoke test for Review.
   owner's own tags can be listed (never */suggested). Since 2026-12-26 (user's
   request) such photos are skipped in Sort too, as in coverage, gaps and
   mistakes; the tag being sorted never counts as skipped there.
+  `skip_locked` does the same for locked-folder photos (off by default).
 - Config in the app (user's request, 2026-12-25): connection, timezone and
   login password are editable in Settings; .env gives defaults and only the
   Docker-level values (mounts, network, port) must be there. DRY_RUN locks the
@@ -638,8 +639,9 @@ fixture embeddings), Playwright smoke test for Review.
   they need the same answers. Not yet tuned on real photos.
 - New tags: placeholder "@new:<parent id>:<name>" in pending_write and sort_answer
   while queued; created (or found by name) on Apply.
-- Coverage: own eligible photos minus excluded tags; per category, a direct
-  childless tag or "none fits" counts as covered.
+- Coverage: own eligible photos minus excluded tags; per category, any tag
+  inside it at any depth or "none fits" counts as covered (user's request,
+  2026-12-26). Gaps use the same rule; Sort's own list still asks each category.
 - Mistakes: exact leave-one-out scores from the Sort model; flagged when another
   tag leads by the preselect margin and the photo is typical of it. tag_keep
   remembers "Keep".

@@ -97,7 +97,7 @@
               t.tracked ? 'tracked' : ''].filter(Boolean).join(' · ')}{:else}{t.photo_count.toLocaleString()} photo{t.photo_count === 1 ? '' : 's'}{/if}{t.kids ? ` · ${t.kids} tag${t.kids === 1 ? '' : 's'} inside` : ''}
           </span>
           {#if view !== 'empty' && pct(t.id) !== null}
-            <span class="cover" title="Photos with a tag directly in {t.name}, or marked None"><span class="bar"><span style="width: {pct(t.id)}%"></span></span> {pct(t.id)}% of photos</span>
+            <span class="cover" title="Photos with a tag anywhere in {t.name}, or marked None"><span class="bar"><span style="width: {pct(t.id)}%"></span></span> {pct(t.id)}% of photos</span>
           {/if}
         </a>
         {#if view === 'empty'}<a class="pill" href={t.immich_url} target="_blank" rel="noopener" aria-label="Open {t.name} in Immich">Immich ↗</a>

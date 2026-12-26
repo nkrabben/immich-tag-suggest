@@ -12,12 +12,12 @@
   const inside = $derived(tree?.filter((x) => x.parent_id === page.params.id) ?? []);
   type Cover = { total: number; missing: number; years: { year: string; total: number; missing: number }[] };
   let cover = $state<Cover | null>(null);
-  // A category: some tag directly inside has no tags of its own.
-  const isCategory = $derived(inside.some((k) => !tree!.some((x) => x.parent_id === k.id)));
+  // Something to choose from when sorting: a tag directly inside with no tags of its own.
+  const canSort = $derived(inside.some((k) => !tree!.some((x) => x.parent_id === k.id)));
   $effect(() => {
     const id = page.params.id;
     cover = null;
-    if (isCategory) api.get<Cover>(`/api/coverage/${id}`).then((c) => (cover = c), (e) => toast(e.message, 'error'));
+    if (inside.length) api.get<Cover>(`/api/coverage/${id}`).then((c) => (cover = c), (e) => toast(e.message, 'error'));
   });
   const METHOD: Record<string, string> = { centroid: 'average look', logreg: 'learned boundary' };
 
@@ -60,19 +60,20 @@
   <h1>{tag.short}</h1>
   <p class="muted sub">{tag.photo_count.toLocaleString()} photo{tag.photo_count === 1 ? '' : 's'}</p>
 
-  {#if isCategory}
+  {#if inside.length}
     <section>
       <h2>Photos without a {tag.short} tag</h2>
       {#if !cover}<p class="muted">Counting…</p>
       {:else if !cover.missing}<p class="muted">None. Every photo has one, or is marked None.</p>
       {:else}
         <div class="card links" data-testid="gaps">
-          <a href="/sort?category={tag.id}"><span>All years<br /><span class="muted small">{Math.floor((100 * (cover.total - cover.missing)) / cover.total)}% done</span></span><b>{cover.missing.toLocaleString()}</b></a>
+          <svelte:element this={canSort ? 'a' : 'div'} href={canSort ? `/sort?category=${tag.id}` : undefined}><span>All years<br /><span class="muted small">{Math.floor((100 * (cover.total - cover.missing)) / cover.total)}% done</span></span><b>{cover.missing.toLocaleString()}</b></svelte:element>
           {#each cover.years.filter((y) => y.missing) as y (y.year)}
-            <a href="/sort?category={tag.id}&year={y.year}"><span>{y.year}<br /><span class="muted small">of {y.total.toLocaleString()} photos</span></span><b>{y.missing.toLocaleString()}</b></a>
+            <svelte:element this={canSort ? 'a' : 'div'} href={canSort ? `/sort?category=${tag.id}&year=${y.year}` : undefined}><span>{y.year}<br /><span class="muted small">of {y.total.toLocaleString()} photos</span></span><b>{y.missing.toLocaleString()}</b></svelte:element>
           {/each}
         </div>
-        <p class="muted small">Tap a year to sort those photos. Only tags directly in {tag.name} count, and so does None.</p>
+        <p class="muted small">{canSort ? 'Tap a year to sort those photos.' : 'To sort them, open one of the tags inside.'}
+          Any tag inside {tag.name} counts, at any depth, and so does None.</p>
       {/if}
     </section>
   {/if}

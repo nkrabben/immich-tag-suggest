@@ -125,6 +125,7 @@ class Category:
     id: str
     name: str
     options: dict[str, ImmichTag] = field(default_factory=dict)
+    deeper: set[str] = field(default_factory=set)  # tags further inside that answer it too (coverage and gaps)
     multi: bool = False  # several of its tags may be chosen for one photo
 
 
@@ -182,7 +183,7 @@ def setup(s: Session, db: ImmichDB, owner: str) -> tuple[ImmichTag, list[Categor
     for c in conf["category_ids"]:
         found = {o.id: o for o in opts.get(c, []) if o.id not in source}
         if found:  # a category that lost all its tags has nothing to ask
-            cats.append(Category(c, tags[c].value, found, c in conf.get("multi_ids", [])))
+            cats.append(Category(c, tags[c].value, found, multi=c in conf.get("multi_ids", [])))
     _add_queued_tags(s, cats)
     if not cats:
         raise SortError("None of the categories has tags to choose from. Check Settings → Sorting.")
@@ -225,9 +226,10 @@ class Library:
     total: int  # sorted ones included
     tagged: dict[str, dict[str, set[str]]]  # category -> asset -> option ids it has
     none: dict[str, set[str]]  # category -> assets answered "none fits"
+    deeper: dict[str, set[str]]  # category -> assets with one of its deeper tags
 
     def answered(self, cat: str, asset: str) -> bool:
-        return bool(self.tagged[cat].get(asset)) or asset in self.none[cat]
+        return bool(self.tagged[cat].get(asset)) or asset in self.none[cat] or asset in self.deeper[cat]
 
 
 def library(s: Session, db: ImmichDB, owner: str, photos: dict[str, str], cats: list[Category]) -> Library:
@@ -238,19 +240,30 @@ def library(s: Session, db: ImmichDB, owner: str, photos: dict[str, str], cats: 
     A tag you later remove in Immich, or a write that failed, is therefore asked again."""
     tagged: dict[str, dict[str, set[str]]] = {c.id: {} for c in cats}
     none: dict[str, set[str]] = {c.id: set() for c in cats}
+    deeper: dict[str, set[str]] = {c.id: set() for c in cats}
     cat_of = {o: c.id for c in cats for o in c.options}
+    above: dict[str, list[str]] = {}
+    for c in cats:
+        for t in c.deeper:
+            above.setdefault(t, []).append(c.id)
+
+    def has(tag: str, asset: str) -> None:
+        if tag in cat_of:
+            tagged[cat_of[tag]].setdefault(asset, set()).add(tag)
+        for c in above.get(tag, ()):
+            deeper[c].add(asset)
+
     # Queued new tags have no Immich id to look up yet.
-    for tag, asset in db.tag_links(owner, [o for o in cat_of if not split_new_tag(o)]):
-        tagged[cat_of[tag]].setdefault(asset, set()).add(tag)
+    for tag, asset in db.tag_links(owner, [t for t in cat_of.keys() | above.keys() if not split_new_tag(t)]):
+        has(tag, asset)
     for cat, asset in s.execute(select(SortAnswer.category_id, SortAnswer.asset_id).where(
             SortAnswer.category_id.in_(list(tagged)), SortAnswer.immich_tag_id.is_(None))):
         none[cat].add(asset)
     for tag, asset in s.execute(select(PendingWrite.immich_tag_id, PendingWrite.asset_id).where(
             PendingWrite.status == "queued", PendingWrite.kind == "tag_add")):
-        if tag in cat_of:
-            tagged[cat_of[tag]].setdefault(asset, set()).add(tag)
+        has(tag, asset)
 
-    lib = Library([], len(photos), tagged, none)
+    lib = Library([], len(photos), tagged, none, deeper)
     lib.photos = sorted(((a, t) for a, t in photos.items() if not all(lib.answered(c.id, a) for c in cats)),
                         key=lambda p: (p[1], p[0]), reverse=True)
     return lib
@@ -291,21 +304,34 @@ def scope(s: Session, db: ImmichDB, owner: str, category: str | None = None, yea
 
 
 def _skipped(s: Session, db: ImmichDB, owner: str, tags: dict[str, ImmichTag], source: str) -> set[str]:
-    """Photos with a tag the user skips everywhere. The tag being sorted doesn't
+    """Photos the user skips everywhere: by tag, or because they're locked. The tag being sorted doesn't
     count as one: skipping "Inbox" for suggestions mustn't leave nothing to sort."""
     skip: set[str] = set()
     for t in get_setting(s, "exclude_tags") or []:
         if t["id"] in tags:
             skip |= _below(tags, t["id"]) | {t["id"]}
     skip -= _below(tags, source) | {source}
-    return {a for _, a in db.tag_links(owner, sorted(skip))}
+    locked = db.locked_assets() if get_setting(s, "skip_locked") else set()
+    return locked | {a for _, a in db.tag_links(owner, sorted(skip))}
 
 
-def every_category(s: Session, tags: dict[str, ImmichTag], only: str | None = None) -> list[Category]:
+def every_category(s: Session, tags: dict[str, ImmichTag], only: str | None = None, bare: bool = False) -> list[Category]:
+    """bare: parents whose tags are all parents themselves too. They have nothing
+    to choose from, but can be measured."""
     multi = (get_setting(s, "sort") or {}).get("multi_ids", [])
-    cats = [Category(c, tags[c].value, {o.id: o for o in opts}, c in multi)
-            for c, opts in options(tags).items() if only in (None, c)]
+    opts = options(tags)
+    parents = {t.parent_id for t in tags.values() if t.parent_id in tags} if bare else opts.keys()
+    cats = []
+    for c in parents:
+        if only in (None, c):
+            found = {o.id: o for o in opts.get(c, [])}
+            cats.append(Category(c, tags[c].value, found, _below(tags, c) - found.keys(), c in multi))
     _add_queued_tags(s, cats)
+    # A new tag waiting in the queue counts for every parent above it as well.
+    for new in [(o, c.id) for c in cats for o in c.options if split_new_tag(o)]:
+        for c in cats:
+            if new[1] in c.deeper:
+                c.deeper.add(new[0])
     return cats
 
 
@@ -318,21 +344,23 @@ def own_photos(s: Session, db: ImmichDB, owner: str) -> dict[str, str]:
 
 
 def coverage(s: Session, db: ImmichDB, owner: str) -> dict:
-    """How many photos have an answer (a tag, or "None") in each category."""
+    """How many photos have an answer in each category: a tag anywhere inside it, or "None"."""
     tags = {t.id: t for t in db.owner_tags(owner)}
-    cats = every_category(s, tags)
+    cats = every_category(s, tags, bare=True)
     photos = own_photos(s, db, owner)
     lib = library(s, db, owner, {}, cats)
     return {"total": len(photos),
-            "covered": {c.id: len((lib.tagged[c.id].keys() | lib.none[c.id]) & photos.keys()) for c in cats}}
+            "covered": {c.id: len((lib.tagged[c.id].keys() | lib.none[c.id] | lib.deeper[c.id]) & photos.keys()) for c in cats}}
 
 
 def coverage_by_year(s: Session, db: ImmichDB, owner: str, category: str) -> dict:
-    sc = scope(s, db, owner, category)
-    assert sc is not None
-    lib = library(s, db, owner, sc.photos, sc.cats)
+    cats = every_category(s, {t.id: t for t in db.owner_tags(owner)}, category, bare=True)
+    if not cats:
+        raise SortError("This category no longer has tags in it")
+    photos = own_photos(s, db, owner)
+    lib = library(s, db, owner, photos, cats)
     years: dict[str, list[int]] = {}
-    for t in sc.photos.values():
+    for t in photos.values():
         years.setdefault(t[:4], [0, 0])[0] += 1
     for _, t in lib.photos:
         years[t[:4]][1] += 1

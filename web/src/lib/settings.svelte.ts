@@ -4,7 +4,7 @@ import { refreshStatus, toast } from './stores.svelte';
 
 export type Settings = {
   schedule_cron: string; timezone: string | null; show_suggested_in_immich: boolean; auto_track_min_photos: number | null;
-  dry_run: boolean; exclude_tags: { id: string; name: string }[];
+  dry_run: boolean; exclude_tags: { id: string; name: string }[]; skip_locked: boolean;
   env: { dry_run_forced: boolean; immich_url: string; immich_public_url: string; api_key_set: boolean };
 };
 

@@ -341,6 +341,14 @@ class ImmichDB:
         )
         return self.conn.execute(q, {"tags": [uuid.UUID(t) for t in tag_ids], "owner": owner_id}).fetchall()
 
+    def locked_assets(self) -> set[str]:
+        """Eligible assets in anyone's locked folder; none on versions without one."""
+        if self.s.visibility_mode != "enum":
+            return set()
+        q = sql.SQL("SELECT {a_id}::text FROM {asset_user} WHERE a.visibility::text = 'locked' AND {elig}").format(
+            a_id=self.s.c("asset", "id", "a"), asset_user=self._asset_join_user(), elig=self._eligible())
+        return {r[0] for r in self.conn.execute(q)}
+
     def taken_at(self, owner_id: str, asset_ids: Iterable[str] | None = None) -> dict[str, str]:
         """{asset_id: when it was taken (sortable text)} for this owner's
         eligible assets; asset_ids=None means all of them."""

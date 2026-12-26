@@ -178,7 +178,7 @@ class Runner:
                             # 6. sync decisions
                             self._sync_decisions(s, db, ctx)
                             # Excluded tags: drop pending suggestions, skip as candidates.
-                            ctx.excluded = self.excluded_assets(s, db, owner_id)
+                            ctx.excluded = self.excluded_assets(s, multi, owner_id)
                             self.expire_excluded(s, ctx.excluded)
                             s.commit()
                             # 7. score
@@ -264,9 +264,10 @@ class Runner:
                 self._remove_mirror(s, tag, assets)
 
     @staticmethod
-    def excluded_assets(s: Session, db: ImmichDB, owner_id: str) -> set[str]:
-        """Photos carrying any excluded tag, or a child tag of one."""
-        out: set[str] = set()
+    def excluded_assets(s: Session, db: ImmichDB | MultiDB, owner_id: str) -> set[str]:
+        """Photos carrying any excluded tag, or a child tag of one, and locked
+        ones if those are skipped."""
+        out: set[str] = db.locked_assets() if get_setting(s, "skip_locked") else set()
         for t in get_setting(s, "exclude_tags") or []:
             out |= db.tag_asset_ids(owner_id, t["id"], include_descendants=True)
         return out

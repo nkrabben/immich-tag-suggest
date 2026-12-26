@@ -32,7 +32,10 @@
 
 {#if f.st}
   <section class="card" id="skip">
-    <h2>Skip photos with these tags</h2>
+    <h2>Photos to skip</h2>
+    <label class="check"><input type="checkbox" checked={f.st.skip_locked} disabled={f.busy}
+      onchange={(e) => f.save({ skip_locked: e.currentTarget.checked })} /> Photos in the locked folder</label>
+    <h3>Photos with any of these tags</h3>
     <div class="row chips">
       {#each f.st.exclude_tags as t (t.id)}
         <span class="chip">{t.name}
@@ -52,13 +55,16 @@
     {/if}
     <p class="muted small">Skipped photos are never suggested or sorted, and don't count in coverage, gaps or Mistakes. Child tags
       count too (skipping <em>Private</em> also skips <em>Private/Kids</em>). Pending suggestions for these photos are removed when
-      you add a tag; taking one off this list re-checks older photos on the next run.</p>
+      you skip them; no longer skipping them re-checks older photos on the next run.</p>
   </section>
 {/if}
 
 <style>
   section { margin: 1rem 0; }
   h2 { margin-top: 0; }
+  h3 { font-size: 1rem; margin: .8rem 0 .4rem; }
+  .check { display: flex; align-items: center; gap: .75rem; min-height: 44px; }
+  .check input { width: 20px; height: 20px; }
   .small { font-size: .85rem; }
   .chips { flex-wrap: wrap; gap: .4rem; margin-bottom: .5rem; }
   .chip { display: inline-flex; align-items: center; gap: .25rem; background: var(--primary-soft); color: var(--primary);

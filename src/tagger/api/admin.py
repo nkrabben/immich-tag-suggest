@@ -17,7 +17,8 @@ router = APIRouter(prefix="/api")
 
 # Settings the UI may see. Internal bookkeeping (fingerprints, owner id,
 # cached user list) stays server-side.
-PUBLIC_SETTINGS = ("schedule_cron", "timezone", "show_suggested_in_immich", "auto_track_min_photos", "dry_run", "exclude_tags")
+PUBLIC_SETTINGS = ("schedule_cron", "timezone", "show_suggested_in_immich", "auto_track_min_photos", "dry_run", "exclude_tags",
+                   "skip_locked")
 
 
 @router.get("/pending-writes")
@@ -93,6 +94,7 @@ class SettingsIn(BaseModel):
     dry_run: bool | None = None
     # Immich tag ids (the tag owner's); photos with these tags are skipped everywhere.
     exclude_tag_ids: list[str] | None = Field(default=None, max_length=200)
+    skip_locked: bool | None = None  # the same for photos in the locked folder
     # Required when turning dry run off with changes queued (spec §3).
     queued_writes: Literal["apply", "discard"] | None = None
 
@@ -100,7 +102,7 @@ class SettingsIn(BaseModel):
 @router.put("/settings")
 def put_settings(body: SettingsIn, ctx: Ctx = Depends(get_ctx)) -> dict:
     sent = body.model_fields_set
-    for f in ("schedule_cron", "show_suggested_in_immich", "dry_run", "exclude_tag_ids"):
+    for f in ("schedule_cron", "show_suggested_in_immich", "dry_run", "exclude_tag_ids", "skip_locked"):
         if f in sent and getattr(body, f) is None:
             raise HTTPException(422, f"{f} can't be null")
     if "schedule_cron" in sent:
@@ -125,6 +127,12 @@ def put_settings(body: SettingsIn, ctx: Ctx = Depends(get_ctx)) -> dict:
                 set_setting(s, "show_suggested_in_immich", body.show_suggested_in_immich)
             if "auto_track_min_photos" in sent:
                 set_setting(s, "auto_track_min_photos", body.auto_track_min_photos)
+            if "skip_locked" in sent:
+                if get_setting(s, "skip_locked") and not body.skip_locked:
+                    s.execute(update(TrackedTag).values(last_scored_seen_at=None))  # re-check them next run
+                set_setting(s, "skip_locked", body.skip_locked)
+                s.flush()
+                result["expired"] = _expire_skipped(ctx, s)
             if "exclude_tag_ids" in sent:
                 result["expired"] = _set_excluded(ctx, s, body.exclude_tag_ids or [])
             if "dry_run" in sent:
@@ -164,7 +172,12 @@ def _set_excluded(ctx: Ctx, s, ids: list[str]) -> int:
         if before - set(ids):
             # Photos that were held back may match now: re-check old photos next run.
             s.execute(update(TrackedTag).values(last_scored_seen_at=None))
-        return ctx.runner.expire_excluded(s, ctx.runner.excluded_assets(s, db, owner))
+    return _expire_skipped(ctx, s)
+
+
+def _expire_skipped(ctx: Ctx, s) -> int:
+    with ctx.provider.db() as db:
+        return ctx.runner.expire_excluded(s, ctx.runner.excluded_assets(s, db, ctx.tag_owner(s)))
 
 
 @router.get("/settings/cron-preview")

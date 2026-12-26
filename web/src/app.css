@@ -39,10 +39,10 @@ select, input[type=text], input[type=url], input[type=password], input[type=numb
 .err { color: var(--bad); }
 /* A tappable list of places to go. */
 .links { padding: 0; overflow: hidden; }
-.links > a { display: flex; align-items: center; gap: .75rem; min-height: 60px; padding: .6rem 1rem; color: var(--text); text-decoration: none; }
-.links > a + a { border-top: 1px solid var(--border); }
+.links > a, .links > div { display: flex; align-items: center; gap: .75rem; min-height: 60px; padding: .6rem 1rem; color: var(--text); text-decoration: none; }
+.links > * + * { border-top: 1px solid var(--border); }
 .links > a:hover { background: var(--panel); }
-.links > a > :first-child { flex: 1; min-width: 0; }
+.links > * > :first-child { flex: 1; min-width: 0; }
 .links > a::after { content: '›'; color: var(--muted); font-size: 1.3rem; }
 .links b { font-size: 1.1rem; font-variant-numeric: tabular-nums; }
 .scroll-x { overflow-x: auto; }

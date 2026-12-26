@@ -135,6 +135,12 @@ class MultiDB:
     def tag_asset_ids(self, owner_id: str, tag_id: str, include_descendants: bool) -> set[str]:
         return self.home.tag_asset_ids(owner_id, tag_id, include_descendants)  # tags: main server only
 
+    def locked_assets(self) -> set[str]:
+        out = self.home.locked_assets()
+        for sid, got in self._each(lambda _, db: db.locked_assets()):
+            out |= {make_key(sid, a) for a in got}
+        return out
+
     def users(self) -> dict[int, list[dict]]:
         return dict(self._each(lambda sid, db: [{"id": make_key(sid, u.id), "name": u.name} for u in db.users()]))
 
