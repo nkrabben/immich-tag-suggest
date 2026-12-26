@@ -173,7 +173,10 @@ class ImmichAPI:
         out = []
         for a in asset_ids:
             x = by_id.get(a)
-            if x is None or x.get("success"):
+            if x is None:
+                # Never assume: a photo counted as tagged here would just turn up again.
+                out.append(WriteResult(a, False, "Immich's reply didn't mention this photo"))
+            elif x.get("success"):
                 out.append(WriteResult(a, True))
             elif x.get("error") == "duplicate" and method == "PUT":
                 out.append(WriteResult(a, True, noop=True))  # already tagged

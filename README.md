@@ -175,6 +175,9 @@ the categories in Settings → Sorting.
   compares its tags with each other. It preselects only at a lead where, tested
   on photos it hadn't seen, it was right about 85% of the time. A tag needs 3
   photos to be recommended; any tag can be picked.
+- **If Immich refuses a tag,** the photo stays on screen with the reason, and
+  the failure is listed in Settings → Safety. A "missing permission" error on
+  every photo means the API key lacks `tag.asset`.
 - **Several tags:** tick "Several tags" on a category in Settings → Sorting to
   pick more than one there, say everyone in a photo. A photo that already has a
   tag in the category still counts as done.

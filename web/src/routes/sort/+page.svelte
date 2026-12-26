@@ -29,6 +29,7 @@
   let loading = $state(true);
   let err = $state('');
   let saving = $state(false);
+  let refused = $state(''); // why Immich didn't take the tags of the photo on screen
   let choice = $state<Record<string, Choice>>({}); // by category; missing = not picked, saved as None
   let out = $state(new Set<string>()); // shots taken out of the group
   let shown = $state(0); // which shot of the group is on screen
@@ -70,6 +71,7 @@
   function show(kept?: Record<string, Choice>, keptOut?: Set<string>) {
     more = null;
     q = '';
+    refused = '';
     before = {};
     out = keptOut ?? new Set();
     shown = 0;
@@ -130,7 +132,6 @@
         kept[n.category_id] = (kept[n.category_id] ?? []).map((p) => (same(p, { create: n.name }) ? n.id : p));
       }
       const failed = new Set(r.failed.map((x: any) => x.asset_id));
-      if (failed.size) toast(`Immich didn't take a tag for ${failed.size} photo(s): ${r.failed[0].error}`, 'error');
       left -= saved.length - failed.size;
       // Shots taken out of the group come up next, one by one.
       const rest = unit.photos.filter((p) => keptOut.has(p.asset_id)).map((p) => ({ photos: [p], answers: p.answers, analysed: unit.analysed }));
@@ -138,7 +139,12 @@
       last = { action: r.action_id, unit, choice: kept, out: keptOut, rest: saved.length - failed.size };
       clearTimeout(undoTimer);
       undoTimer = setTimeout(() => (last = null), 29000); // the server allows 30 s
-      advance();
+      if (failed.size) {
+        // Stay on what wasn't saved: moving on would look like it worked.
+        items = [{ ...unit, photos: unit.photos.filter((p) => failed.has(p.asset_id)) }, ...items.slice(1)];
+        show(kept);
+        refused = r.failed[0].error;
+      } else advance();
       refreshStatus();
     } catch (e: any) {
       toast(e.message, 'error');
@@ -294,6 +300,10 @@
       {/if}
     </div>
     <div class="cats">
+      {#if refused}
+        <div class="refused" role="alert"><strong>Not saved in Immich</strong><br />{refused}<br />
+          <span class="small">Save tries again, Skip leaves it for later. <a href="/settings/safety#failed">All failed changes</a></span></div>
+      {/if}
       {#if !cur.analysed}
         <p class="muted small">No recommendations: either Immich's smart search hasn't processed this photo yet, or no tag in these categories has 3 photos.</p>
       {/if}
@@ -358,6 +368,8 @@
   .empty { text-align: center; padding: 2rem; }
   .err { color: var(--bad); }
   .small { font-size: .85rem; }
+  .refused { margin-bottom: 1rem; padding: .6rem .8rem; border: 1px solid var(--bad); border-radius: 12px; overflow-wrap: anywhere; }
+  .refused strong { color: var(--bad); }
   .sorter { display: grid; grid-template-columns: minmax(0, 3fr) minmax(280px, 2fr); gap: 1.25rem; padding-bottom: 5rem; }
   .stage { align-self: start; position: sticky; top: 76px; min-width: 0; }
   .photo { height: calc(100vh - 17rem); min-height: 240px; }

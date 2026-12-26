@@ -206,6 +206,36 @@ def test_several_tags(server, page, world):  # noqa: F811
     assert sorted(t.split()[0] for t in on(subject)) == ["Bird", "Car", "Dog"]
 
 
+def test_refused_photo_stays_with_the_reason(server, page, world):  # noqa: F811
+    page.set_viewport_size({"width": 390, "height": 844})
+    http = server["http"]
+    http.put("/api/sort/setup", json={"tag_id": world.tags["Inbox"], "category_ids": [world.tags["Place"]]})
+    object.__setattr__(server["ctx"].cfg, "dry_run_forced", False)  # the fixture locks dry run on
+    assert http.put("/api/settings", json={"dry_run": False}).status_code == 200
+    a = http.get("/api/sort").json()["items"][0]["photos"][0]["asset_id"]
+    server["mock"].tags = {t: {"id": t, "name": n, "value": n, "parentId": None} for n, t in world.tags.items()}
+    server["mock"].locked_assets.add(a)
+    page.goto(f"{server['base']}/sort")
+    page.get_by_role("region", name="Place").get_by_role("button", name="City").click()
+    page.get_by_role("button", name="Save & next").click()
+    alert = page.get_by_role("alert")
+    alert.get_by_text("Not saved in Immich").wait_for()
+    assert "Locked photo" in alert.inner_text() and a in page.locator(".photo img").get_attribute("src")
+    assert "60 of 60" in page.get_by_test_id("left").inner_text()
+    if SHOTS:
+        page.screenshot(path=str(SHOTS / "refused.png"))
+    alert.get_by_role("link", name="All failed changes").click()
+    page.get_by_role("heading", name="Failed changes (1)").wait_for()
+    if SHOTS:
+        page.screenshot(path=str(SHOTS / "failed.png"), full_page=True)
+    server["mock"].locked_assets.clear()
+    page.goto(f"{server['base']}/sort")
+    page.get_by_role("region", name="Place").get_by_role("button", name="City").click()
+    page.get_by_role("button", name="Save & next").click()
+    page.wait_for_function(f"!document.querySelector('.photo img')?.src.includes('{a}')")
+    assert page.get_by_role("alert").count() == 0
+
+
 def test_coverage_leads_to_sorting(server, page, world):  # noqa: F811
     page.set_viewport_size({"width": 390, "height": 844})
     page.goto(f"{server['base']}/tags")

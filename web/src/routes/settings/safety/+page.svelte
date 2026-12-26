@@ -3,11 +3,12 @@
   import { api, fmtTime } from '$lib/api';
   import { SettingsForm } from '$lib/settings.svelte';
 
-  type PW = { id: number; kind: string; tag_name: string | null; immich_tag_id: string; asset_id: string; created_at: string };
+  type PW = { id: number; kind: string; tag_name: string | null; immich_tag_id: string; asset_id: string; created_at: string; error_text: string | null };
   let queue = $state<{ total: number; items: PW[] }>({ total: 0, items: [] });
+  let failed = $state<typeof queue>({ total: 0, items: [] });
   let askQueue = $state(false); // Apply/Discard prompt when turning dry run off
   const f = new SettingsForm(async () => {
-    queue = await api.get<typeof queue>('/api/pending-writes');
+    [queue, failed] = await Promise.all([api.get<typeof queue>('/api/pending-writes'), api.get<typeof queue>('/api/pending-writes?status=failed&limit=20')]);
   });
 
   function setDryRun(on: boolean) {
@@ -65,7 +66,22 @@
   {/if}
 </div>
 
+{#if failed.total}
+  <h2 id="failed">Failed changes ({failed.total})</h2>
+  <div class="card">
+    <p class="muted">Immich refused these, so the photos weren't changed. They aren't retried by themselves; Sort asks about its photos again.</p>
+    <ul class="fails">
+      {#each failed.items as w}
+        <li>{w.kind === 'tag_add' ? 'Add' : 'Remove'} <strong>{w.tag_name ?? w.immich_tag_id}</strong> <span class="muted">· {fmtTime(w.created_at)}</span><br />{w.error_text}</li>
+      {/each}
+    </ul>
+    {#if failed.total > failed.items.length}<p class="muted">Showing the latest {failed.items.length}.</p>{/if}
+  </div>
+{/if}
+
 <style>
+  .fails { list-style: none; margin: 0; padding: 0; overflow-wrap: anywhere; }
+  .fails li { padding: .5rem 0; border-top: 1px solid var(--border); }
   section h2 { margin-top: 0; }
   label.row { margin: .4rem 0; flex-wrap: nowrap; }
   input[type=checkbox] { flex: none; }
