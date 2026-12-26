@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from tests.test_sort import build_sort_world
 from tests.test_ui import SHOTS, browser_type_launch_args, pytestmark, server  # noqa: F401
+
+MORE = re.compile(r"\d+ more…|New tag…")  # the second when every tag already shows
 
 
 @pytest.fixture
@@ -64,9 +68,12 @@ def test_sort_flow(server, page, world):  # noqa: F811
 
     # Any tag can be picked from the full list; "None" is an answer too.
     place = page.get_by_role("region", name="Place")
-    place.get_by_role("button", name="All 5…").click()
+    place.get_by_role("button", name=MORE).click()
     shot("sort-all.png")
-    place.locator(".all").get_by_role("button", name="Moon").click()
+    # The rest join the first tags in one list: every tag once.
+    chips = [t for t in place.locator(".chip").all_inner_texts() if t not in ("None", "Show fewer")]
+    assert sorted(chips) == ["Beach", "City", "Forest", "Home", "Moon"]
+    place.get_by_role("button", name="Moon").click()
     page.get_by_role("region", name="Subject").get_by_role("button", name="None").click()
     page.get_by_role("button", name="Save & next").click()
     page.wait_for_function("document.querySelector('[data-testid=left]').textContent.includes('59 of 60')")
@@ -81,15 +88,15 @@ def test_sort_flow(server, page, world):  # noqa: F811
     assert place.get_by_role("button", name="Moon").get_attribute("aria-pressed") == "true"
 
     # A name that doesn't exist yet can be created on the spot.
-    place.get_by_role("button", name="All 5…").click()
+    place.get_by_role("button", name=MORE).click()
     place.get_by_label("Search Place").fill("Lake")
     place.get_by_role("button", name="Create “Lake” in Place").click()
     shot("sort-new.png")
     page.get_by_role("button", name="Save & next").click()
     page.wait_for_function("document.querySelector('[data-testid=left]').textContent.includes('59 of 60')")
     assert server["http"].get("/api/pending-writes").json()["items"][0]["tag_name"].endswith("Lake (new)")
-    place.get_by_role("button", name="All 6…").click()
-    assert place.locator(".all").get_by_role("button", name="Lake").is_visible()
+    place.get_by_role("button", name=MORE).click()
+    assert place.get_by_role("button", name="Lake").is_visible()
     page.get_by_role("button", name="Undo").click()
     page.wait_for_function("document.querySelector('[data-testid=left]').textContent.includes('60 of 60')")
 
@@ -120,6 +127,45 @@ def test_sort_flow(server, page, world):  # noqa: F811
     page.get_by_role("button", name="Undo").click()
     page.get_by_text("2 of 3 similar shots").wait_for()
     assert server["mock"].writes == []
+
+
+def test_none_for_all_under_a_parent(server, page, world):  # noqa: F811
+    page.set_viewport_size({"width": 390, "height": 844})
+    cats = [world.tags[c] for c in ("Subject", "Place", "Place/Abroad")]
+    server["http"].put("/api/sort/setup", json={"tag_id": world.tags["Inbox"], "category_ids": cats})
+    page.goto(f"{server['base']}/sort")
+    none = page.get_by_role("button", name=re.compile("^None for all of"))
+    none.wait_for()
+    assert none.count() == 1 and none.get_attribute("aria-label") == "None for all of Place"
+    subject, place, abroad = (page.get_by_role("region", name=c, exact=True) for c in ("Subject", "Place", "Place/Abroad"))
+    place.get_by_role("button", name="City").click()
+    none.click()
+    for c in (place, abroad):
+        assert c.get_by_role("button", name="None", exact=True).get_attribute("aria-pressed") == "true"
+    if SHOTS:
+        page.wait_for_timeout(400)
+        page.screenshot(path=str(SHOTS / "sort-none-all.png"), full_page=True)
+    none.click()  # a second tap puts the choice back
+    assert place.get_by_role("button", name="City").get_attribute("aria-pressed") == "true"
+    none.click()
+    # Save doesn't wait for a pick: what isn't picked is None.
+    page.reload()
+    none.wait_for()
+    abroad.get_by_text("None unless you pick").wait_for()  # Paris has no photos: never recommended
+    save = page.get_by_role("button", name="Save & next")
+    assert re.search(r"[123] as None", save.inner_text())
+    if SHOTS:
+        page.screenshot(path=str(SHOTS / "sort-as-none.png"))
+    place.get_by_role("button", name="None", exact=True).click()
+    subject.get_by_role("button", name="Dog").click()
+    assert "1 as None" in save.inner_text()
+    page.get_by_role("button", name="Save & next").click()
+    page.wait_for_function("document.querySelector('[data-testid=left]').textContent.includes('59 of 60')")
+    q = server["http"].get("/api/pending-writes").json()["items"]
+    assert [w["immich_tag_id"] for w in q] == [world.tags["Subject/Dog"]]
+    page.reload()
+    page.get_by_test_id("left").wait_for()
+    assert "59 of 60" in page.get_by_test_id("left").inner_text()  # the unpicked ones stay answered
 
 
 def test_coverage_leads_to_sorting(server, page, world):  # noqa: F811

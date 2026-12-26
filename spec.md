@@ -601,6 +601,11 @@ fixture embeddings), Playwright smoke test for Review.
   it) that the tag owner owns are listed newest first; each needs one tag from
   every category, or "none fits". A category's options are its direct children
   that aren't parents themselves (user's choice, 2026-12-25).
+- A parent tag holding two or more unanswered categories (itself included) gets
+  "None for all", which answers "none fits" for each. The full tag list opens in
+  place, after the first tags (user's requests, 2026-12-25).
+- Save never waits for every category: one with nothing picked is saved as "none
+  fits", and the button says how many (user's request, 2026-12-25).
 - Immich is the truth for which tags a photo has. `sort_answer` adds only "none
   fits" and choices whose write is still queued (dry run), so failed, discarded
   or later removed tags are asked again.

@@ -166,15 +166,18 @@ and `Place/Abroad` is a separate category offering `Paris`. Choose the tag and
 the categories in Settings → Sorting.
 
 - **Recommended** tags are already selected, so a photo with good guesses takes
-  one tap. When the app isn't sure it says "pick one" and lists the likeliest
+  one tap. When the app isn't sure it picks nothing and lists the likeliest
   tags first. "None" means nothing in that category fits.
+  When several categories sit under one parent tag, "None for all" at the
+  parent answers None for each of them. Categories you leave
+  unpicked are saved as None; the Save button says how many.
 - **How it decides:** it learns from the photos already in the category, and
   compares its tags with each other. It preselects only at a lead where, tested
   on photos it hadn't seen, it was right about 85% of the time. A tag needs 3
   photos to be recommended; any tag can be picked.
 - **Similar shots** taken within 10 minutes of each other are one card, saved
   together. Tap a shot to leave it out; it comes up next. Can be turned off.
-- **New tags:** open "All…", type a name, and create it in that category. In dry
+- **New tags:** open the full list ("12 more…"), type a name, and create it in that category. In dry
   run it's created when the queue is applied. Undo takes the tag off the photo
   but leaves the new tag itself in Immich.
 - **No run needed.** These tags don't have to be tracked. Photos are looked at

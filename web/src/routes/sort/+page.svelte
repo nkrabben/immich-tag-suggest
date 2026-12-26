@@ -28,11 +28,12 @@
   let loading = $state(true);
   let err = $state('');
   let saving = $state(false);
-  let choice = $state<Record<string, Choice>>({}); // by category; missing = not answered yet
+  let choice = $state<Record<string, Choice>>({}); // by category; missing = not picked, saved as None
   let out = $state(new Set<string>()); // shots taken out of the group
   let shown = $state(0); // which shot of the group is on screen
   let more = $state<string | null>(null); // category whose full list is open
   let q = $state('');
+  let before: Record<string, Record<string, Choice>> = {}; // by parent: the choices its "None" replaced
   let last = $state<{ action: number; unit: Unit; choice: Record<string, Choice>; out: Set<string>; rest: number } | null>(null);
   let undoTimer: ReturnType<typeof setTimeout>;
 
@@ -41,6 +42,23 @@
   const todo = $derived(cur && info ? info.categories.filter((c) => !done(cur.answers[c.id])) : []);
   const missing = $derived(todo.filter((c) => choice[c.id] === undefined));
 
+  // Tags that hold two or more of the categories still to answer, each listed
+  // at its first category: one tap answers None for all of them.
+  const parents = $derived.by(() => {
+    const m = new Map<string, Category[]>();
+    for (const c of todo) {
+      const parts = c.name.split('/');
+      for (let i = 1; i <= parts.length; i++) {
+        const p = parts.slice(0, i).join('/');
+        m.set(p, [...(m.get(p) ?? []), c]);
+      }
+    }
+    const all = [...m].filter(([, cs]) => cs.length > 1);
+    // Of nested tags holding the same categories, only the innermost says anything.
+    return all.filter(([p, cs]) => !all.some(([o, os]) => o.startsWith(p + '/') && os.length === cs.length))
+      .map(([name, cats]) => ({ name, cats, first: cats[0].id }));
+  });
+
   const within = $derived(cur ? cur.photos.filter((p) => !out.has(p.asset_id)) : []);
   const optionName = (c: Category, ch: Choice | undefined) =>
     ch && typeof ch === 'object' ? ch.create : c.options.find((o) => o.id === ch)?.name;
@@ -48,6 +66,7 @@
   function show(kept?: Record<string, Choice>, keptOut?: Set<string>) {
     more = null;
     q = '';
+    before = {};
     out = keptOut ?? new Set();
     shown = 0;
     choice = kept ?? Object.fromEntries(Object.entries(items[0]?.answers ?? {}).filter(([, a]) => a.pick && !done(a)).map(([c, a]) => [c, a.pick]));
@@ -89,7 +108,7 @@
   }
 
   async function save() {
-    if (!cur || saving || missing.length || !within.length) return;
+    if (!cur || saving || !within.length) return;
     saving = true;
     const unit = cur;
     const keptOut = out;
@@ -100,7 +119,7 @@
       for (const c of todo) {
         const ch = kept[c.id];
         if (ch && typeof ch === 'object') new_tags[c.id] = ch.create;
-        else choices[c.id] = ch;
+        else choices[c.id] = ch ?? null; // not picked = None
       }
       const r = await api.post<any>('/api/sort/save', { asset_ids: saved.map((p) => p.asset_id), choices, new_tags, category: gap });
       for (const n of r.created) {
@@ -171,6 +190,28 @@
     q = '';
   }
 
+  const allNone = (cats: Category[]) => cats.every((c) => choice[c.id] === null);
+
+  // None for every category under a parent; a second tap puts the choices back.
+  function noneFor(parent: string, cats: Category[]) {
+    const ids = cats.map((c) => c.id);
+    const others = Object.entries(choice).filter(([c]) => !ids.includes(c));
+    let mine: [string, Choice][];
+    if (allNone(cats)) {
+      const recommended = ids.flatMap((c): [string, Choice][] => (cur.answers[c].pick ? [[c, cur.answers[c].pick]] : []));
+      mine = before[parent] ? Object.entries(before[parent]) : recommended;
+      delete before[parent];
+    } else {
+      before[parent] = Object.fromEntries(Object.entries(choice).filter(([c]) => ids.includes(c)));
+      mine = ids.map((c) => [c, null]);
+    }
+    choice = Object.fromEntries([...others, ...mine]);
+    more = null;
+    q = '';
+  }
+
+  const matches = (o: Option) => o.name.toLowerCase().includes(q.trim().toLowerCase());
+
   // The likeliest tags, plus one picked from the full list.
   function chips(c: Category, a: Answer): Option[] {
     const ids = [...a.top];
@@ -194,6 +235,10 @@
 </script>
 
 <svelte:window onkeydown={onKey} />
+
+{#snippet tag(c: Category, o: Option)}
+  <button class={['chip', { on: choice[c.id] === o.id }]} aria-pressed={choice[c.id] === o.id} onclick={() => pick(c.id, o.id)}>{o.name}</button>
+{/snippet}
 
 <div class="top row">
   <h1>Sort</h1>
@@ -238,10 +283,17 @@
       {/if}
       {#each info.categories as c (c.id)}
         {const a = $derived(cur.answers[c.id])}
+        {#each parents.filter((p) => p.first === c.id) as p (p.name)}
+          <div class="parent">
+            <span>{p.name} <span class="muted note">{p.cats.length} categories</span></span>
+            <button class={['chip', { on: allNone(p.cats) }]} aria-pressed={allNone(p.cats)} aria-label="None for all of {p.name}"
+              onclick={() => noneFor(p.name, p.cats)}>None for all</button>
+          </div>
+        {/each}
         <section aria-label={c.name}>
           <h2>{c.name}
             {#if done(a)}<span class="muted note">already set</span>
-            {:else if choice[c.id] === undefined}<span class="note ask">pick one</span>
+            {:else if choice[c.id] === undefined}<span class="note ask">None unless you pick</span>
             {:else if a.pick && choice[c.id] === a.pick}<span class="muted note">recommended</span>{/if}
           </h2>
           {#if done(a)}
@@ -249,27 +301,25 @@
               {#each a.tagged as t}<span class="chip fixed">{c.options.find((o) => o.id === t)?.name}</span>{:else}<span class="chip fixed">None</span>{/each}
             </div>
           {:else}
+            {const first = $derived(chips(c, a))}
+            {const rest = $derived(c.options.filter((o) => !first.includes(o)))}
+            {const open = $derived(more === c.id)}
+            {#if open}<input class="find" type="search" placeholder="Search, or type a new tag" aria-label="Search {c.name}" bind:value={q} />{/if}
+            <!-- Opening adds the other tags after the first ones, which stay where they are. -->
             <div class="chips">
-              {#each chips(c, a) as o (o.id)}
-                <button class={['chip', { on: choice[c.id] === o.id }]} aria-pressed={choice[c.id] === o.id} onclick={() => pick(c.id, o.id)}>{o.name}</button>
-              {/each}
-              {#if choice[c.id] && typeof choice[c.id] === 'object'}<button class="chip on" aria-pressed="true">{optionName(c, choice[c.id])} <span class="new">new</span></button>{/if}
-              <button class={['chip', { on: choice[c.id] === null }]} aria-pressed={choice[c.id] === null} onclick={() => pick(c.id, null)}>None</button>
-              <button class="chip text" aria-expanded={more === c.id} onclick={() => { more = more === c.id ? null : c.id; q = ''; }}>{more === c.id ? 'Close' : `All ${c.options.length}…`}</button>
+              {#each open ? first.filter(matches) : first as o (o.id)}{@render tag(c, o)}{/each}
+              {#if !open || !q.trim()}
+                {#if choice[c.id] && typeof choice[c.id] === 'object'}<button class="chip on" aria-pressed="true">{optionName(c, choice[c.id])} <span class="new">new</span></button>{/if}
+                <button class={['chip', { on: choice[c.id] === null }]} aria-pressed={choice[c.id] === null} onclick={() => pick(c.id, null)}>None</button>
+              {/if}
+              {#if open}
+                {#each rest.filter(matches) as o (o.id)}{@render tag(c, o)}{/each}
+                {#if creatable(c)}
+                  <button class="chip create" onclick={() => pick(c.id, { create: creatable(c) })}>+ Create “{creatable(c)}” in {c.name}</button>
+                {/if}
+              {/if}
+              <button class="chip text" aria-expanded={open} onclick={() => { more = open ? null : c.id; q = ''; }}>{open ? 'Show fewer' : rest.length ? `${rest.length} more…` : 'New tag…'}</button>
             </div>
-            {#if more === c.id}
-              <div class="all">
-                <input type="search" placeholder="Search, or type a new tag" aria-label="Search {c.name}" bind:value={q} />
-                <div class="chips">
-                  {#each c.options.filter((o) => o.name.toLowerCase().includes(q.trim().toLowerCase())) as o (o.id)}
-                    <button class={['chip', { on: choice[c.id] === o.id }]} onclick={() => pick(c.id, o.id)}>{o.name}</button>
-                  {/each}
-                  {#if creatable(c)}
-                    <button class="chip create" onclick={() => pick(c.id, { create: creatable(c) })}>+ Create “{creatable(c)}” in {c.name}</button>
-                  {/if}
-                </div>
-              </div>
-            {/if}
           {/if}
         </section>
       {/each}
@@ -278,8 +328,8 @@
   </div>
   <div class="bar">
     <button onclick={skip} disabled={saving}>Skip</button>
-    <button class="primary" onclick={save} disabled={saving || missing.length > 0 || !within.length}>
-      {missing.length ? `Pick ${missing.map((c) => c.name).join(', ')}` : cur.photos.length > 1 ? `Save ${within.length} photo${within.length === 1 ? '' : 's'}` : 'Save & next'}
+    <button class="primary" onclick={save} disabled={saving || !within.length}>
+      {cur.photos.length > 1 ? `Save ${within.length} photo${within.length === 1 ? '' : 's'}` : 'Save & next'}{#if missing.length}<span class="as-none">{missing.length} as None</span>{/if}
     </button>
   </div>
   {#each items.slice(1, 3) as u (u.photos[0].asset_id)}<img hidden src="{u.photos[0].thumb}?size=preview" alt="" />{/each}
@@ -313,13 +363,16 @@
   .chip.on { background: var(--primary); color: var(--primary-fg); border-color: var(--primary); font-weight: 600; }
   .chip.fixed { background: var(--primary-soft); color: var(--primary); display: inline-flex; align-items: center; }
   .chip.text { border: none; background: none; color: var(--primary); padding: .35rem .6rem; }
-  .all { margin-top: .5rem; padding: .6rem; background: var(--panel); border-radius: 12px; max-height: 40vh; overflow: auto; }
-  .all input { width: 100%; margin-bottom: .5rem; }
+  .find { width: 100%; margin-bottom: .5rem; }
+  .parent { display: flex; align-items: center; justify-content: space-between; gap: .6rem; margin-bottom: .75rem; padding: .4rem .4rem .4rem .8rem; background: var(--panel); border-radius: 12px; font-weight: 600; }
+  .parent > span { min-width: 0; overflow-wrap: anywhere; }
+  .parent .chip { flex: none; }
   .bar {
     position: fixed; z-index: 15; left: var(--sidebar); right: 0; bottom: 0; display: grid; grid-template-columns: 1fr 2fr; gap: .6rem;
     padding: .75rem 1rem calc(.75rem + env(safe-area-inset-bottom)); background: var(--card); border-top: 1px solid var(--border);
   }
   .bar button { min-height: 52px; border-radius: 14px; font-size: 1.05rem; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .as-none { display: block; font-size: .75rem; font-weight: 400; }
   @media (max-width: 800px) {
     .sorter { grid-template-columns: minmax(0, 1fr); gap: .75rem; }
     .stage { position: static; }
