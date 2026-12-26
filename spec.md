@@ -606,6 +606,9 @@ fixture embeddings), Playwright smoke test for Review.
   place, after the first tags (user's requests, 2026-12-25).
 - Save never waits for every category: one with nothing picked is saved as "none
   fits", and the button says how many (user's request, 2026-12-25).
+- Grid of everything still to sort (user's request, 2026-12-25): GET
+  /api/sort/all lists ids and days, POST /api/sort/picked returns the chosen
+  photos (max 200) as one item. A photo's existing answers are never changed.
 - Categories in multi_ids take several tags per photo (user's request,
   2026-12-25); at most one is preselected. One tag is still enough to count as
   answered. The API refuses several tags for any other category.

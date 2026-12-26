@@ -85,25 +85,76 @@ def photos(cursor: str | None = None, limit: int = 40, category: str | None = No
             rest = [p for p in rest if (p[1], p[0]) < (taken, asset)]
         units, more = categories.next_units(db, cats, lib, rest, limit, (get_setting(s, "sort") or {}).get("group", True))
         last = next((p for p in rest if units and p[0] == units[-1].photos[-1]), None)
-        url = ctx.cfg.public_url
+        return _batch(ctx, sc, lib, units, f"{last[1]}|{last[0]}" if more and last else None)
 
-        def answers(asset: str, rec: dict[str, dict]) -> dict:
-            return {c.id: {"tagged": sorted(lib.tagged[c.id].get(asset, ())), "none": asset in lib.none[c.id],
-                           **rec[c.id]} for c in cats}
 
-        return {
-            "configured": True, "tag": sc.title, "total": lib.total, "left": len(lib.photos),
-            "categories": [{"id": c.id, "name": c.name, "multi": c.multi, "options": [
-                # "Place/Beach" reads as "Beach" under the heading "Place".
-                {"id": o.id, "name": o.value.removeprefix(c.name + "/"), "photo_count": o.photo_count}
-                for o in c.options.values()]} for c in cats],
-            "items": [{
-                "analysed": u.analysed, "answers": answers(u.photos[0], u.answers),
-                "photos": [{"asset_id": a, "thumb": f"/api/thumb/{a}", "immich_url": f"{url}/photos/{a}",
-                            "answers": answers(a, rec)} for a, rec in zip(u.photos, u.each)],
-            } for u in units],
-            "next": f"{last[1]}|{last[0]}" if more and last else None,
-        }
+def _batch(ctx: Ctx, sc: categories.Scope, lib: categories.Library, units: list[categories.Unit], next_: str | None) -> dict:
+    url = ctx.cfg.public_url
+    cats = sc.cats
+
+    def answers(assets: list[str], rec: dict[str, dict]) -> dict:
+        out = {}
+        for c in cats:
+            # Photos picked by hand can differ: ask while any of them has no answer.
+            done = all(lib.answered(c.id, a) for a in assets)
+            tagged = set().union(*(lib.tagged[c.id].get(a, ()) for a in assets)) if done else set()
+            out[c.id] = {"tagged": sorted(tagged), "none": done and not tagged, **rec[c.id]}
+        return out
+
+    return {
+        "configured": True, "tag": sc.title, "total": lib.total, "left": len(lib.photos),
+        "categories": [{"id": c.id, "name": c.name, "multi": c.multi, "options": [
+            # "Place/Beach" reads as "Beach" under the heading "Place".
+            {"id": o.id, "name": o.value.removeprefix(c.name + "/"), "photo_count": o.photo_count}
+            for o in c.options.values()]} for c in cats],
+        "items": [{
+            "analysed": u.analysed, "answers": answers(u.photos, u.answers),
+            "photos": [{"asset_id": a, "thumb": f"/api/thumb/{a}", "immich_url": f"{url}/photos/{a}",
+                        "answers": answers([a], rec)} for a, rec in zip(u.photos, u.each)],
+        } for u in units],
+        "next": next_,
+    }
+
+
+@router.get("/all")
+def all_photos(category: str | None = None, year: str | None = None, ctx: Ctx = Depends(get_ctx)) -> dict:
+    """Every photo still to sort, newest first, for the grid: [asset id, day taken]."""
+    with ctx.sessions.begin() as s, ctx.provider.db() as db:
+        owner = ctx.tag_owner(s)
+        try:
+            sc = categories.scope(s, db, owner, category, year)
+        except SortError as e:
+            raise HTTPException(409, str(e))
+        if sc is None:
+            return {"configured": False}
+        lib = categories.library(s, db, owner, sc.photos, sc.cats)
+        return {"configured": True, "tag": sc.title, "total": lib.total, "left": len(lib.photos),
+                "photos": [(a, t[:10]) for a, t in lib.photos]}
+
+
+class Picked(BaseModel):
+    asset_ids: list[str] = Field(min_length=1, max_length=categories.PICK_MAX)
+    category: str | None = None
+
+
+@router.post("/picked")
+def picked(body: Picked, ctx: Ctx = Depends(get_ctx)) -> dict:
+    """The photos picked in the grid, as one item with shared recommendations."""
+    with ctx.sessions.begin() as s, ctx.provider.db() as db:
+        owner = ctx.tag_owner(s)
+        try:
+            sc = categories.scope(s, db, owner, body.category)
+        except SortError as e:
+            raise HTTPException(409, str(e))
+        if sc is None:
+            return {"configured": False}
+        lib = categories.library(s, db, owner, sc.photos, sc.cats)
+        want = set(body.asset_ids)
+        photos = [p for p in lib.photos if p[0] in want]
+        if len(photos) < len(want):
+            raise HTTPException(409, "Some of these photos are already sorted. Reload the page.")
+        units, _ = categories.next_units(db, sc.cats, lib, photos, 1, False, as_one=True)
+        return _batch(ctx, sc, lib, units, None)
 
 
 @router.get("/left")
@@ -122,7 +173,7 @@ def left(ctx: Ctx = Depends(get_ctx)) -> dict:
 
 
 class Save(BaseModel):
-    asset_ids: list[str] = Field(min_length=1, max_length=categories.GROUP_MAX)
+    asset_ids: list[str] = Field(min_length=1, max_length=categories.PICK_MAX)
     choices: dict[str, list[str] | str | None] = {}  # category -> tag(s); null or [] = none fits
     new_tags: dict[str, list[str] | str] = {}  # category -> name(s) of tags to create there
     category: str | None = None  # set when going through one category's gaps

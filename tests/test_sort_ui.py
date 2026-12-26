@@ -236,6 +236,59 @@ def test_refused_photo_stays_with_the_reason(server, page, world):  # noqa: F811
     assert page.get_by_role("alert").count() == 0
 
 
+def test_grid(server, page, world):  # noqa: F811
+    page.set_viewport_size({"width": 390, "height": 844})
+    cats = [world.tags[c] for c in ("Place", "Subject")]
+    server["http"].put("/api/sort/setup", json={"tag_id": world.tags["Inbox"], "category_ids": cats})
+    page.goto(f"{server['base']}/sort")
+    page.get_by_role("button", name="All photos").click()
+    tiles = page.locator(".tile")
+    tiles.first.wait_for()
+    assert tiles.count() == 60
+    picked = [tiles.nth(i).get_attribute("data-asset") for i in (0, 4)]
+    for i in (0, 2, 4):
+        tiles.nth(i).click()
+    tiles.nth(2).click()  # a second tap drops it
+    if SHOTS:
+        page.wait_for_timeout(400)
+        page.screenshot(path=str(SHOTS / "grid.png"))
+    assert page.evaluate("document.documentElement.scrollWidth") <= 390
+    page.get_by_role("button", name="Tag 2 photos").click()
+    strip = page.get_by_role("group", name="Picked photos")
+    strip.wait_for()
+    assert not tiles.first.is_visible() and strip.get_by_role("button").count() == 2
+    if SHOTS:
+        page.wait_for_timeout(400)
+        page.screenshot(path=str(SHOTS / "grid-tag.png"))
+    page.get_by_role("button", name="Back").click()  # the selection is still there
+    page.get_by_role("button", name="Tag 2 photos").click()
+    page.get_by_role("region", name="Place").get_by_role("button", name="City").click()
+    page.get_by_role("button", name="Save 2 photos").click()
+    page.wait_for_function("document.querySelectorAll('.tile').length === 58")
+    assert "58 of 60" in page.get_by_test_id("left").inner_text() and page.locator(".bar").count() == 0
+    q = server["http"].get("/api/pending-writes").json()["items"]
+    assert {w["asset_id"] for w in q if w["immich_tag_id"] == world.tags["Place/City"]} == set(picked)
+
+    page.reload()  # still the grid, without them
+    page.wait_for_function("document.querySelectorAll('.tile').length === 58")
+    page.locator(".tile").first.click()
+    page.get_by_role("button", name="Tag 1 photo").click()
+    page.get_by_role("button", name="Save & next").click()
+    page.wait_for_function("document.querySelectorAll('.tile').length === 57")
+    page.get_by_role("button", name="Undo").click()
+    page.get_by_role("button", name="Save & next").wait_for()
+    page.get_by_role("button", name="Back").click()
+    page.wait_for_function("document.querySelectorAll('.tile').length === 58")
+    page.locator(".tile").nth(1).dblclick()
+    page.get_by_role("button", name="Close full screen").click()
+    # A day's heading picks everything taken that day.
+    page.locator(".day").first.click()
+    page.get_by_role("button", name="Tag 58 photos").wait_for()
+    page.get_by_role("button", name="Clear").click()
+    page.get_by_role("button", name="One by one").click()
+    page.get_by_role("button", name="Skip").wait_for()
+
+
 def test_coverage_leads_to_sorting(server, page, world):  # noqa: F811
     page.set_viewport_size({"width": 390, "height": 844})
     page.goto(f"{server['base']}/tags")

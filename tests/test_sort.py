@@ -269,6 +269,30 @@ def test_failed_write_is_asked_again(sc, sw):
     assert sc.get("/api/sort").json()["left"] == 60
 
 
+def test_grid_and_picked_photos(sc, sw):
+    assert sc.get("/api/sort/all").json() == {"configured": False}
+    configure(sc, sw)
+    d = sc.get("/api/sort/all").json()
+    ids = [a for a, _ in d["photos"]]
+    assert d["left"] == 60 and set(ids) == set(sw.truth) and d["photos"][0][1][:2] == "20"
+    beach, dog = sw.tags["Place/Beach"], sw.tags["Subject/Dog"]
+    place, subject = sw.tags["Place"], sw.tags["Subject"]
+    one, two = ids[10], ids[40]
+    # The first has its place already, and only waits for a subject.
+    configure(sc, sw, cats=("Place",))
+    sc.post("/api/sort/save", json={"asset_ids": [one], "choices": {place: beach}})
+    configure(sc, sw)
+    (u,) = sc.post("/api/sort/picked", json={"asset_ids": [two, one]}).json()["items"]
+    assert [p["asset_id"] for p in u["photos"]] == [one, two]
+    assert not u["answers"][place]["tagged"] and not u["answers"][place]["none"]  # still asked, for the other
+    assert u["photos"][0]["answers"][place]["tagged"] == [beach] and u["answers"][subject]["top"]
+    r = sc.post("/api/sort/save", json={"asset_ids": [one, two], "choices": {place: sw.tags["Place/City"], subject: dog}}).json()
+    assert r["queued"] == 3  # the first keeps Beach
+    assert sc.get("/api/sort/all").json()["left"] == 58
+    assert sc.post("/api/sort/picked", json={"asset_ids": [one]}).status_code == 409  # done
+    assert sc.post("/api/sort/picked", json={"asset_ids": []}).status_code == 422
+
+
 def test_groups(sc, sw):
     configure(sc, sw, tag="Burst")
     b = sw.burst

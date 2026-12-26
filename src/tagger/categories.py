@@ -32,6 +32,7 @@ TOP_N = 4
 GROUP_MINUTES = 10
 GROUP_SIMILARITY = 0.92
 GROUP_MAX = 50
+PICK_MAX = 200  # photos the user picks in the grid to tag at once
 
 
 class SortError(RuntimeError):
@@ -365,14 +366,18 @@ def group(photos: list[tuple[str, str]], cats: list[Category], lib: Library,
 
 
 def next_units(db: ImmichDB, cats: list[Category], lib: Library, photos: list[tuple[str, str]],
-               limit: int, grouped: bool) -> tuple[list[Unit], bool]:
-    """The first units of photos, with recommendations, and whether more follow."""
-    window = photos[:limit * 5 if grouped else limit]
+               limit: int, grouped: bool, as_one: bool = False) -> tuple[list[Unit], bool]:
+    """The first units of photos, with recommendations, and whether more follow.
+    as_one: all of these photos are one unit, as the user picked them."""
+    window = photos if as_one else photos[:limit * 5 if grouped else limit]
     ex = {c.id: _examples(c, lib.tagged[c.id]) for c in cats}
     ids, mat = db.embeddings({a for a, _ in window}.union(*(v for e in ex.values() for v in e.values())))
     row = {a: i for i, a in enumerate(ids)}
     vec = {a: mat[row[a]] for a, _ in window if a in row}
-    groups = group(window, cats, lib, vec) if grouped else [[a] for a, _ in window]
+    if as_one:
+        groups = [[a for a, _ in window]]
+    else:
+        groups = group(window, cats, lib, vec) if grouped else [[a] for a, _ in window]
     if len(window) < len(photos) and len(groups) > 1 and grouped:
         groups.pop()  # may continue past the window: leave it whole for the next batch
     more = len(groups) > limit or sum(map(len, groups[:limit])) < len(photos)

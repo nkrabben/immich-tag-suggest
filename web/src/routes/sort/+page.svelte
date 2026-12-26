@@ -1,9 +1,11 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
+  import { replaceState } from '$app/navigation';
   import { page } from '$app/state';
   import { api } from '$lib/api';
   import { refreshStatus, toast } from '$lib/stores.svelte';
   import Photo from '$lib/Photo.svelte';
+  import SortGrid from '$lib/SortGrid.svelte';
 
   type Option = { id: string; name: string; photo_count: number };
   type Category = { id: string; name: string; multi: boolean; options: Option[] };
@@ -20,6 +22,13 @@
   // From a tag's coverage: go through that category's gaps instead of the setup's tag.
   const gap = page.url.searchParams.get('category');
   const year = page.url.searchParams.get('year');
+
+  const query = new URLSearchParams({ ...(gap && { category: gap }), ...(gap && year && { year }) }).toString();
+
+  // The grid stays in place behind the photos picked from it, so its selection and scroll position survive.
+  let grid = $state(page.url.searchParams.get('view') === 'grid');
+  let gridEl = $state<SortGrid>();
+  let scrolled = 0;
 
   let info = $state<Batch | null>(null);
   let items = $state<Unit[]>([]); // the first one is on screen
@@ -82,10 +91,8 @@
     loading = true;
     err = '';
     try {
-      const p = new URLSearchParams();
+      const p = new URLSearchParams(query);
       if (cursor) p.set('cursor', cursor);
-      if (gap) p.set('category', gap);
-      if (gap && year) p.set('year', year);
       const b = await api.get<Batch>(`/api/sort?${p}`);
       info = b;
       if (b.configured) {
@@ -106,7 +113,42 @@
     load(null);
   }
 
+  function setView(g: boolean) {
+    if (g === grid || saving) return;
+    grid = g;
+    items = [];
+    err = '';
+    const u = new URL(page.url);
+    g ? u.searchParams.set('view', 'grid') : u.searchParams.delete('view');
+    replaceState(u, {});
+    if (!g) restart(); // the grid loads itself
+  }
+
+  async function tagPicked(asset_ids: string[]) {
+    saving = true;
+    try {
+      const b = await api.post<Batch>('/api/sort/picked', { asset_ids, category: gap });
+      scrolled = window.scrollY;
+      info = b;
+      items = b.items;
+      show();
+      window.scrollTo(0, 0);
+    } catch (e: any) {
+      toast(e.message, 'error');
+      gridEl?.reload();
+    } finally {
+      saving = false;
+    }
+  }
+
+  async function backToGrid() {
+    items = [];
+    await tick();
+    window.scrollTo(0, scrolled);
+  }
+
   function advance() {
+    if (grid) { backToGrid(); return; }
     items = items.slice(1);
     // Each batch is scored afresh, so it has learned from the photos just sorted.
     if (!items.length && next) load(next);
@@ -135,7 +177,8 @@
       left -= saved.length - failed.size;
       // Shots taken out of the group come up next, one by one.
       const rest = unit.photos.filter((p) => keptOut.has(p.asset_id)).map((p) => ({ photos: [p], answers: p.answers, analysed: unit.analysed }));
-      items.splice(1, 0, ...rest);
+      if (!grid) items.splice(1, 0, ...rest); // in the grid they just stay there
+      gridEl?.remove(saved.map((p) => p.asset_id).filter((id) => !failed.has(id)));
       last = { action: r.action_id, unit, choice: kept, out: keptOut, rest: saved.length - failed.size };
       clearTimeout(undoTimer);
       undoTimer = setTimeout(() => (last = null), 29000); // the server allows 30 s
@@ -155,7 +198,7 @@
 
   function skip() {
     if (!cur || saving) return;
-    skipped += cur.photos.length;
+    if (!grid) skipped += cur.photos.length;
     advance();
   }
 
@@ -167,7 +210,8 @@
     try {
       await api.post('/api/sort/undo', { action_id: l.action });
       const ids = new Set(l.unit.photos.map((p) => p.asset_id));
-      items = [l.unit, ...items.filter((i) => !i.photos.some((p) => ids.has(p.asset_id)))];
+      items = [l.unit, ...(grid ? [] : items.filter((i) => !i.photos.some((p) => ids.has(p.asset_id))))];
+      gridEl?.reload();
       left += l.rest;
       show(l.choice, l.out);
       refreshStatus();
@@ -253,7 +297,7 @@
     else if (k === 'escape') more = null;
   }
 
-  onMount(() => load(null));
+  onMount(() => { if (!grid) load(null); });
 </script>
 
 <svelte:window onkeydown={onKey} />
@@ -270,15 +314,30 @@
   {#if gap}<a class="muted" href="/tags/{gap}">Back to tag</a>{:else}<a class="muted" href="/settings/sorting">Set up</a>{/if}
 </div>
 
+{#if grid || info?.configured}
+  <div class="seg view" role="group" aria-label="View">
+    <button class={{ on: !grid }} aria-pressed={!grid} onclick={() => setView(false)}>One by one</button>
+    <button class={{ on: grid }} aria-pressed={grid} onclick={() => setView(true)}>All photos</button>
+  </div>
+{/if}
+{#if grid}
+  <div hidden={!!cur || info?.configured === false}>
+    <SortGrid bind:this={gridEl} {query} busy={saving} ontag={tagPicked}
+      onload={(a) => { left = a.left; if (!cur) info = { ...a, categories: [], items: [], next: null }; }} />
+  </div>
+{/if}
+
 {#if err}
   <div class="card empty"><p class="err">{err}</p><button onclick={restart}>Retry</button></div>
-{:else if loading}
+{:else if loading && !grid}
   <p class="muted empty">Looking at your photos…</p>
 {:else if info && !info.configured}
   <div class="card empty">
     <p>Choose which photos to sort, and the categories to sort them into.</p>
     <a href="/settings/sorting">Set up sorting</a>
   </div>
+{:else if !cur && grid}
+  <!-- the grid itself -->
 {:else if !cur}
   <div class="card empty">
     {#if skipped}<p>That's the end. You skipped {skipped}.</p><button onclick={restart}>Go through what's left</button>
@@ -290,19 +349,19 @@
     <div class="stage">
       <div class="photo"><Photo thumb={cur.photos[shown].thumb} dim={out.has(cur.photos[shown].asset_id)} /></div>
       {#if cur.photos.length > 1}
-        <div class="strip" role="group" aria-label="Similar shots">
+        <div class="strip" role="group" aria-label={grid ? 'Picked photos' : 'Similar shots'}>
           {#each cur.photos as p, i (p.asset_id)}
             <button class={['shot', { out: out.has(p.asset_id), shown: i === shown }]} aria-pressed={!out.has(p.asset_id)}
               aria-label="Shot {i + 1}" onclick={() => toggleShot(i)}><img src={p.thumb} alt="" /><span aria-hidden="true">✓</span></button>
           {/each}
         </div>
-        <p class="muted small">{within.length} of {cur.photos.length} similar shots. Tap one to leave it out; it comes up next.</p>
+        <p class="muted small">{within.length} of {cur.photos.length} {grid ? 'photos' : 'similar shots'}. Tap one to leave it out{grid ? '' : '; it comes up next'}.</p>
       {/if}
     </div>
     <div class="cats">
       {#if refused}
         <div class="refused" role="alert"><strong>Not saved in Immich</strong><br />{refused}<br />
-          <span class="small">Save tries again, Skip leaves it for later. <a href="/settings/safety#failed">All failed changes</a></span></div>
+          <span class="small">Save tries again, {grid ? 'Back' : 'Skip'} leaves it for later. <a href="/settings/safety#failed">All failed changes</a></span></div>
       {/if}
       {#if !cur.analysed}
         <p class="muted small">No recommendations: either Immich's smart search hasn't processed this photo yet, or no tag in these categories has 3 photos.</p>
@@ -323,6 +382,9 @@
             {:else if a.pick && choice[c.id]?.length === 1 && isOn(c.id, a.pick)}<span class="muted note">recommended</span>{/if}
             {#if c.multi && !done(a)}<span class="muted note">pick any number</span>{/if}
           </h2>
+          {#if !done(a) && within.some((p) => done(p.answers[c.id]))}
+            <p class="muted small keep">{within.filter((p) => done(p.answers[c.id])).length} of these already have an answer here, and keep it.</p>
+          {/if}
           {#if done(a)}
             <div class="chips">
               {#each a.tagged as t}<span class="chip fixed">{c.options.find((o) => o.id === t)?.name}</span>{:else}<span class="chip fixed">None</span>{/each}
@@ -354,7 +416,7 @@
     </div>
   </div>
   <div class="bar">
-    <button onclick={skip} disabled={saving}>Skip</button>
+    <button onclick={skip} disabled={saving}>{grid ? 'Back' : 'Skip'}</button>
     <button class="primary" onclick={save} disabled={saving || !within.length}>
       {cur.photos.length > 1 ? `Save ${within.length} photo${within.length === 1 ? '' : 's'}` : 'Save & next'}{#if missing.length}<span class="as-none">{missing.length} as None</span>{/if}
     </button>
@@ -365,6 +427,8 @@
 <style>
   .top { margin-bottom: .75rem; }
   .top h1 { margin: 0; }
+  .view { margin-bottom: .75rem; }
+  .keep { margin: 0 0 .4rem; }
   .empty { text-align: center; padding: 2rem; }
   .err { color: var(--bad); }
   .small { font-size: .85rem; }
