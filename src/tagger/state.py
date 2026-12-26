@@ -140,7 +140,9 @@ class SortAnswer(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     asset_id: Mapped[str] = mapped_column(String)
     category_id: Mapped[str] = mapped_column(String)  # the parent tag's Immich id
-    immich_tag_id: Mapped[str | None] = mapped_column(String, nullable=True)  # None = none fits
+    # None = none fits. Of several chosen tags, the first: only "none fits" is ever
+    # read back, as Immich and the queue know the tags.
+    immich_tag_id: Mapped[str | None] = mapped_column(String, nullable=True)
     write_id: Mapped[int | None] = mapped_column(ForeignKey("pending_write.id"), nullable=True)
     action_id: Mapped[int] = mapped_column(ForeignKey("action_log.id"))
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
@@ -239,8 +241,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # Photos with any of these tags (or their child tags) are never suggested.
     # [{"id": immich_tag_id, "name": ...}]; names refreshed each run.
     "exclude_tags": [],
-    # Sort: photos with tag_id get one tag from each category (a parent tag).
-    "sort": {"tag_id": None, "category_ids": []},
+    # Sort: photos with tag_id get a tag from each category (a parent tag), or
+    # several from those in multi_ids.
+    "sort": {"tag_id": None, "category_ids": [], "multi_ids": []},
     "mistakes": None,  # {category: possible mistakes when last checked}, for Home
     "dry_run": True,
     "model_fingerprint": None,

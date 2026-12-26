@@ -596,9 +596,9 @@ fixture embeddings), Playwright smoke test for Review.
 - Review on a phone (user's request, 2026-12-25): Accept/Reject are two large
   buttons in a bottom dock; Undo appears as a message after each decision.
 
-## Sort: one tag per category (user's request, 2026-12-25)
-- Setting `sort` = {tag_id, category_ids}. Photos carrying tag_id (or a child of
-  it) that the tag owner owns are listed newest first; each needs one tag from
+## Sort: tags by category (user's request, 2026-12-25)
+- Setting `sort` = {tag_id, category_ids, multi_ids, group}. Photos carrying tag_id (or a child of
+  it) that the tag owner owns are listed newest first; each needs a tag from
   every category, or "none fits". A category's options are its direct children
   that aren't parents themselves (user's choice, 2026-12-25).
 - A parent tag holding two or more unanswered categories (itself included) gets
@@ -606,8 +606,11 @@ fixture embeddings), Playwright smoke test for Review.
   place, after the first tags (user's requests, 2026-12-25).
 - Save never waits for every category: one with nothing picked is saved as "none
   fits", and the button says how many (user's request, 2026-12-25).
+- Categories in multi_ids take several tags per photo (user's request,
+  2026-12-25); at most one is preselected. One tag is still enough to count as
+  answered. The API refuses several tags for any other category.
 - Immich is the truth for which tags a photo has. `sort_answer` adds only "none
-  fits" and choices whose write is still queued (dry run), so failed, discarded
+  fits", and tags still queued by dry run count as on the photo, so failed, discarded
   or later removed tags are asked again.
 - categories.py: ridge classifier per category over tags with 3+ photos (max 300
   each, balanced), exact leave-one-out scores. Preselects when the lead over the

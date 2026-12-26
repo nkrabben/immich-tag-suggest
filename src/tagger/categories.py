@@ -1,4 +1,4 @@
-"""Sort: recommend one tag per category for photos carrying a chosen tag.
+"""Sort: recommend a tag per category for photos carrying a chosen tag.
 
 A category is a parent tag; its options are its direct children that have no
 children themselves (those are categories of their own). Unlike a run,
@@ -124,6 +124,7 @@ class Category:
     id: str
     name: str
     options: dict[str, ImmichTag] = field(default_factory=dict)
+    multi: bool = False  # several of its tags may be chosen for one photo
 
 
 def _below(tags: dict[str, ImmichTag], root: str) -> set[str]:
@@ -180,7 +181,7 @@ def setup(s: Session, db: ImmichDB, owner: str) -> tuple[ImmichTag, list[Categor
     for c in conf["category_ids"]:
         found = {o.id: o for o in opts.get(c, []) if o.id not in source}
         if found:  # a category that lost all its tags has nothing to ask
-            cats.append(Category(c, tags[c].value, found))
+            cats.append(Category(c, tags[c].value, found, c in conf.get("multi_ids", [])))
     _add_queued_tags(s, cats)
     if not cats:
         raise SortError("None of the categories has tags to choose from. Check Settings → Sorting.")
@@ -190,10 +191,9 @@ def setup(s: Session, db: ImmichDB, owner: str) -> tuple[ImmichTag, list[Categor
 def _add_queued_tags(s: Session, cats: list[Category]) -> None:
     """New tags still waiting in the dry-run queue can be chosen for more photos."""
     by_id = {c.id: c for c in cats}
-    q = (select(SortAnswer.immich_tag_id).join(PendingWrite, PendingWrite.id == SortAnswer.write_id)
-         .where(PendingWrite.status == "queued", SortAnswer.immich_tag_id.is_not(None)).distinct())
+    q = select(PendingWrite.immich_tag_id).where(PendingWrite.status == "queued", PendingWrite.kind == "tag_add").distinct()
     for tag in s.scalars(q):
-        new = split_new_tag(tag or "")
+        new = split_new_tag(tag)
         if new and new[0] in by_id:
             c = by_id[new[0]]
             c.options[tag] = ImmichTag(tag, f"{c.name}/{new[1]}", c.id, 0)
@@ -233,22 +233,21 @@ def library(s: Session, db: ImmichDB, owner: str, photos: dict[str, str], cats: 
     """photos: asset -> taken.
 
     Immich says which tags a photo has. The app's own answers add only what
-    Immich can't know: "none fits", and choices still queued by dry run. A tag
-    you later remove in Immich, or a write that failed, is therefore asked again."""
+    Immich can't know: "none fits". Tags still queued by dry run count as well.
+    A tag you later remove in Immich, or a write that failed, is therefore asked again."""
     tagged: dict[str, dict[str, set[str]]] = {c.id: {} for c in cats}
     none: dict[str, set[str]] = {c.id: set() for c in cats}
     cat_of = {o: c.id for c in cats for o in c.options}
     # Queued new tags have no Immich id to look up yet.
     for tag, asset in db.tag_links(owner, [o for o in cat_of if not split_new_tag(o)]):
         tagged[cat_of[tag]].setdefault(asset, set()).add(tag)
-    rows = s.execute(select(SortAnswer, PendingWrite.status)
-                     .outerjoin(PendingWrite, PendingWrite.id == SortAnswer.write_id)
-                     .where(SortAnswer.category_id.in_(list(tagged)))).all()
-    for a, status in rows:
-        if a.immich_tag_id is None:
-            none[a.category_id].add(a.asset_id)
-        elif status == "queued" and cat_of.get(a.immich_tag_id) == a.category_id:
-            tagged[a.category_id].setdefault(a.asset_id, set()).add(a.immich_tag_id)
+    for cat, asset in s.execute(select(SortAnswer.category_id, SortAnswer.asset_id).where(
+            SortAnswer.category_id.in_(list(tagged)), SortAnswer.immich_tag_id.is_(None))):
+        none[cat].add(asset)
+    for tag, asset in s.execute(select(PendingWrite.immich_tag_id, PendingWrite.asset_id).where(
+            PendingWrite.status == "queued", PendingWrite.kind == "tag_add")):
+        if tag in cat_of:
+            tagged[cat_of[tag]].setdefault(asset, set()).add(tag)
 
     lib = Library([], len(photos), tagged, none)
     lib.photos = sorted(((a, t) for a, t in photos.items() if not all(lib.answered(c.id, a) for c in cats)),
@@ -286,7 +285,8 @@ def scope(s: Session, db: ImmichDB, owner: str, category: str | None = None, yea
 
 
 def every_category(s: Session, tags: dict[str, ImmichTag], only: str | None = None) -> list[Category]:
-    cats = [Category(c, tags[c].value, {o.id: o for o in opts})
+    multi = (get_setting(s, "sort") or {}).get("multi_ids", [])
+    cats = [Category(c, tags[c].value, {o.id: o for o in opts}, c in multi)
             for c, opts in options(tags).items() if only in (None, c)]
     _add_queued_tags(s, cats)
     return cats
@@ -477,48 +477,51 @@ def settle(s: Session, db: ImmichDB, writer: Writer, owner: str, cat: Category, 
 
 
 def save(s: Session, writer: Writer, tags: dict[str, ImmichTag], cats: list[Category], lib: Library,
-         assets: list[str], choices: dict[str, str | None], new: dict[str, str]) -> dict:
+         assets: list[str], choices: dict[str, list[str]], new: dict[str, list[str]]) -> dict:
     """Record the answers for one photo or group, and add the chosen tags. Never
-    removes a tag. new: category -> name of a tag to create there."""
+    removes a tag. choices: category -> tags, empty = none fits; new: category ->
+    names of tags to create there."""
     left = {a for a, _ in lib.photos}
     if not assets or any(a not in left for a in assets):
         raise SortError("Already sorted, or no longer in this list. Reload the page.")
     todo = {a: [c for c in cats if not lib.answered(c.id, a)] for a in assets}
-    chosen: dict[str, str | None] = {}
+    asked = [c for c in cats if any(c in cs for cs in todo.values())]
+    chosen: dict[str, list[str]] = {}
+    for c in asked:
+        if c.id not in choices and c.id not in new:
+            raise SortError(f"Choose a tag for {c.name}, or None")
+        if any(t not in c.options for t in choices.get(c.id, [])):
+            raise SortError(f"That tag is no longer under {c.name}")
+        typed = {t.lower(): t for t in (new_option(tags, c, n) for n in new.get(c.id, []))}
+        chosen[c.id] = list(dict.fromkeys([*choices.get(c.id, []), *typed.values()]))
+        if len(chosen[c.id]) > 1 and not c.multi:
+            raise SortError(f"{c.name} takes one tag per photo. Settings → Sorting can allow several.")
+    # Only now that every answer is known to be good: live, this creates tags in Immich.
     created = []
-    for c in cats:
-        if not any(c in cs for cs in todo.values()):
-            continue
-        if c.id in new:
-            tag = new_option(tags, c, new[c.id])
+    for c in asked:
+        for i, tag in enumerate(chosen[c.id]):
             if tag not in c.options:
                 _, name = split_new_tag(tag) or ("", "")
-                tag = writer.child_tag_id(s, c.id, name)
-                created.append({"category_id": c.id, "id": tag, "name": name})
-            chosen[c.id] = tag
-        elif c.id not in choices:
-            raise SortError(f"Choose a tag for {c.name}, or None")
-        elif choices[c.id] is not None and choices[c.id] not in c.options:
-            raise SortError(f"That tag is no longer under {c.name}")
-        else:
-            chosen[c.id] = choices[c.id]
+                chosen[c.id][i] = writer.child_tag_id(s, c.id, name)
+                created.append({"category_id": c.id, "id": chosen[c.id][i], "name": name})
 
     action = ActionLog(suggestion_ids=[], decision="sort", writes_performed=[])
     s.add(action)
     s.flush()
     writes: list[PendingWrite] = []
-    for c in cats:
+    for c in asked:
         mine = [a for a in assets if c in todo[a]]
-        if not mine:
-            continue
-        tag = chosen[c.id]
-        ws = {w.asset_id: w for w in writer.request(s, "tag_add", tag, mine)} if tag else {}
-        writes += ws.values()
+        first: dict[str, PendingWrite] = {}
+        for tag in chosen[c.id]:
+            ws = writer.request(s, "tag_add", tag, mine)
+            writes += ws
+            first = first or {w.asset_id: w for w in ws}
         old = {a.asset_id: a for a in s.scalars(
             select(SortAnswer).where(SortAnswer.asset_id.in_(mine), SortAnswer.category_id == c.id))}
         for asset in mine:
             a = old.get(asset) or SortAnswer(asset_id=asset, category_id=c.id)
-            a.immich_tag_id, a.write_id = tag, ws[asset].id if tag else None
+            a.immich_tag_id = chosen[c.id][0] if chosen[c.id] else None
+            a.write_id = first[asset].id if first else None
             a.action_id, a.created_at = action.id, utcnow()
             s.add(a)
     log_writes(action, writes)

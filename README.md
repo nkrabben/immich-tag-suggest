@@ -159,7 +159,7 @@ Settings (the gear) also holds runs and the dry-run queue.
 ### Sort
 
 Goes through every photo of yours that has one tag, say `Inbox`, and asks for
-one tag from each category you chose, in the order you put them. A category is
+a tag from each category you chose, in the order you put them. A category is
 a parent tag, and offers only the tags directly under it that have no tags of
 their own. With `Place/Beach` and `Place/Abroad/Paris`, `Place` offers `Beach`,
 and `Place/Abroad` is a separate category offering `Paris`. Choose the tag and
@@ -175,6 +175,9 @@ the categories in Settings → Sorting.
   compares its tags with each other. It preselects only at a lead where, tested
   on photos it hadn't seen, it was right about 85% of the time. A tag needs 3
   photos to be recommended; any tag can be picked.
+- **Several tags:** tick "Several tags" on a category in Settings → Sorting to
+  pick more than one there, say everyone in a photo. A photo that already has a
+  tag in the category still counts as done.
 - **Similar shots** taken within 10 minutes of each other are one card, saved
   together. Tap a shot to leave it out; it comes up next. Can be turned off.
 - **New tags:** open the full list ("12 more…"), type a name, and create it in that category. In dry

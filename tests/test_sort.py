@@ -231,6 +231,34 @@ def test_live_adds_tags_and_never_removes_the_sorted_one(sc, sw, pg):
     assert [m for m, _, _ in sc.mock.writes] == ["PUT", "PUT", "DELETE", "DELETE"]
 
 
+def test_several_tags_where_allowed(sc, sw):
+    place, subject, dog, car = (sw.tags[t] for t in ("Place", "Subject", "Subject/Dog", "Subject/Car"))
+    body = {"tag_id": sw.tags["Inbox"], "category_ids": [place, subject]}
+    # Only categories of the setup are kept.
+    r = sc.put("/api/sort/setup", json={**body, "multi_ids": [subject, sw.tags["Outer/Inner"]]}).json()
+    assert r["multi_ids"] == [subject]
+    d = sc.get("/api/sort").json()
+    assert [c["multi"] for c in d["categories"]] == [False, True]
+    a = aid(d["items"][0])
+    save = lambda ch, **new: sc.post("/api/sort/save", json={"asset_ids": [a], "choices": ch, "new_tags": new})  # noqa: E731
+    r = save({place: [sw.tags["Place/Beach"], sw.tags["Place/City"]], subject: []})
+    assert r.status_code == 409 and "takes one tag" in r.json()["detail"]
+    r = save({place: [], subject: [dog, car, dog]}, **{subject: ["Bird", "bird", "Fish"]}).json()
+    assert r["queued"] == 4 and [c["name"] for c in r["created"]] == ["bird", "Fish"]
+    d = sc.get("/api/sort", params={"limit": 100}).json()
+    assert d["left"] == 59 and {"bird", "Fish"} <= {o["name"] for o in d["categories"][1]["options"]}
+    # Seen from another category's gaps, the photo is done as well, with all four.
+    assert sc.get("/api/sort", params={"category": subject}).json()["left"] == 65  # 59 + the 6 of Burst
+    assert sc.post("/api/sort/undo", json={"action_id": r["action_id"]}).json()["writes_reverted"] == 4
+    assert sc.get("/api/sort").json()["left"] == 60
+
+    # Live: nothing is created in Immich when another answer is refused.
+    sc.put("/api/settings", json={"dry_run": False})
+    before = len(sc.mock.tags)
+    assert save({place: [dog]}, **{subject: ["Bird"]}).status_code == 409 and len(sc.mock.tags) == before
+    assert save({place: [], subject: [dog, car]}).json()["applied"] == 2
+
+
 def test_failed_write_is_asked_again(sc, sw):
     sc.put("/api/settings", json={"dry_run": False})
     configure(sc, sw, cats=("Place",))

@@ -49,7 +49,7 @@ def test_sort_flow(server, page, world):  # noqa: F811
     page.get_by_role("heading", name="Sorting").click()  # a tap elsewhere closes the list
     assert boxes.count() == 0
     # In the order ticked, until moved.
-    order = page.locator(".order li .grow")
+    order = page.locator(".order li .name")
     assert order.all_inner_texts() == ["Subject", "Place"]
     page.get_by_role("button", name="Move Place up").click()
     assert order.all_inner_texts() == ["Place", "Subject"]
@@ -166,6 +166,44 @@ def test_none_for_all_under_a_parent(server, page, world):  # noqa: F811
     page.reload()
     page.get_by_test_id("left").wait_for()
     assert "59 of 60" in page.get_by_test_id("left").inner_text()  # the unpicked ones stay answered
+
+
+def test_several_tags(server, page, world):  # noqa: F811
+    page.set_viewport_size({"width": 390, "height": 844})
+    cats = [world.tags[c] for c in ("Place", "Subject")]
+    server["http"].put("/api/sort/setup", json={"tag_id": world.tags["Inbox"], "category_ids": cats})
+    page.goto(f"{server['base']}/settings/sorting")
+    page.get_by_label("Several tags for Subject").check()
+    page.locator("#sorting").get_by_role("button", name="Save").click()
+    page.get_by_text("Saved").wait_for()
+    if SHOTS:
+        page.screenshot(path=str(SHOTS / "multi-setup.png"), full_page=True)
+    assert page.evaluate("document.documentElement.scrollWidth") <= 390
+
+    page.goto(f"{server['base']}/sort")
+    place, subject = (page.get_by_role("region", name=c) for c in ("Place", "Subject"))
+    subject.get_by_text("pick any number").wait_for()
+    on = lambda r: r.locator("button[aria-pressed=true]").all_inner_texts()  # noqa: E731
+    subject.get_by_role("button", name="None", exact=True).click()  # a known start
+    for t in ("Dog", "Car", "Food"):
+        subject.get_by_role("button", name=t).click()
+    subject.get_by_role("button", name="Food").click()  # a second tap takes it back
+    subject.get_by_role("button", name="New tag…").click()
+    subject.get_by_label("Search Subject").fill("Bird")
+    subject.get_by_role("button", name="Create “Bird” in Subject").click()
+    assert sorted(t.split()[0] for t in on(subject)) == ["Bird", "Car", "Dog"]
+    place.get_by_role("button", name="City").click()
+    place.get_by_role("button", name="Home").click()  # one only: replaces City
+    assert on(place) == ["Home"]
+    if SHOTS:
+        page.screenshot(path=str(SHOTS / "multi-sort.png"), full_page=True)
+    page.get_by_role("button", name="Save & next").click()
+    page.wait_for_function("document.querySelector('[data-testid=left]').textContent.includes('59 of 60')")
+    names = [w["tag_name"] for w in server["http"].get("/api/pending-writes").json()["items"]]
+    assert len(names) == 4 and sum("Subject" in n for n in names) == 3
+    page.get_by_role("button", name="Undo").click()
+    page.wait_for_function("document.querySelector('[data-testid=left]').textContent.includes('60 of 60')")
+    assert sorted(t.split()[0] for t in on(subject)) == ["Bird", "Car", "Dog"]
 
 
 def test_coverage_leads_to_sorting(server, page, world):  # noqa: F811

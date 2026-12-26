@@ -4,12 +4,13 @@
   import { toast } from '$lib/stores.svelte';
 
   type T = { id: string; name: string; photo_count: number; options: { id: string; name: string }[] };
-  type Setup = { tag_id: string | null; category_ids: string[]; group: boolean; tags: T[] };
+  type Setup = { tag_id: string | null; category_ids: string[]; multi_ids: string[]; group: boolean; tags: T[] };
 
   let st = $state<Setup | null>(null);
   let err = $state('');
   let tagId = $state('');
   let cats = $state<string[]>([]);
+  let multi = $state<string[]>([]); // categories that take several tags
   let group = $state(true);
   let q = $state('');
   let busy = $state(false);
@@ -21,19 +22,21 @@
     .map((t) => ({ ...t, options: t.options.filter((o) => o.id !== tagId) }))
     .filter((t) => (t.options.length && t.id !== tagId) || cats.includes(t.id)));
   const shown = $derived(parents.filter((t) => t.name.toLowerCase().includes(q.trim().toLowerCase())));
-  const changed = $derived(!!st && ((st.tag_id ?? '') !== tagId || st.category_ids.join() !== cats.join() || st.group !== group));
+  const changed = $derived(!!st && ((st.tag_id ?? '') !== tagId || st.category_ids.join() !== cats.join() || st.group !== group
+    || cats.some((c) => st?.multi_ids.includes(c) !== multi.includes(c))));
 
   function use(s: Setup) {
     st = s;
     tagId = s.tag_id ?? '';
     cats = [...s.category_ids];
+    multi = [...s.multi_ids];
     group = s.group;
   }
 
   async function save() {
     busy = true;
     try {
-      use(await api.put<Setup>('/api/sort/setup', { tag_id: tagId || null, category_ids: cats, group }));
+      use(await api.put<Setup>('/api/sort/setup', { tag_id: tagId || null, category_ids: cats, multi_ids: multi.filter((c) => cats.includes(c)), group }));
       toast('Saved');
     } catch (e: any) {
       toast(e.message, 'error');
@@ -74,7 +77,7 @@
 
 <section class="card" id="sorting">
   <h2>Sorting</h2>
-  <p class="muted small">The <a href="/sort">Sort</a> page goes through every photo of yours with one tag, and asks for one tag from each category.</p>
+  <p class="muted small">The <a href="/sort">Sort</a> page goes through every photo of yours with one tag, and asks for a tag from each category.</p>
   {#if err}<p class="err">{err}</p>{/if}
   {#if st}
     <label class="field">Sort photos tagged
@@ -90,7 +93,8 @@
       <ol class="order">
         {#each cats as c, i (c)}
           <li>
-            <span class="num">{i + 1}</span><span class="grow">{name(c)}</span>
+            <span class="num">{i + 1}</span><div class="grow"><span class="name">{name(c)}</span>
+              <label class="several muted small"><input type="checkbox" bind:group={multi} value={c} disabled={busy} aria-label="Several tags for {name(c)}" />Several tags</label></div>
             <button class="mini" aria-label="Move {name(c)} up" disabled={busy || i === 0} onclick={() => move(i, -1)}>↑</button>
             <button class="mini" aria-label="Move {name(c)} down" disabled={busy || i === cats.length - 1} onclick={() => move(i, 1)}>↓</button>
             <button class="mini" aria-label="Remove {name(c)}" disabled={busy} onclick={() => toggle(c)}>×</button>
@@ -116,6 +120,7 @@
         </div>
       {/if}
     </div>
+    <p class="muted small">With <strong>Several tags</strong> on, you can pick more than one tag in that category for a photo.</p>
     <p class="muted small">Each category offers only the tags directly under it. A tag that has tags of its own isn't offered; it's its own category in the list.</p>
     <label class="cat"><input type="checkbox" bind:checked={group} disabled={busy} aria-label="Sort similar shots together" />
       <span>Sort similar shots together<br /><span class="muted small">Near-identical photos taken within 10 minutes of each other. You can leave any out.</span></span></label>
@@ -135,6 +140,9 @@
   .order li { display: flex; align-items: center; gap: .3rem; min-height: 48px; border-bottom: 1px solid var(--border); }
   .num { width: 1.4rem; color: var(--muted); font-variant-numeric: tabular-nums; }
   .grow { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .name { display: block; padding-top: .3rem; }
+  .several { display: inline-flex; align-items: center; gap: .5rem; min-height: 36px; padding-right: .5rem; }
+  .several input { width: 18px; height: 18px; }
   .mini { min-width: 42px; min-height: 42px; padding: 0; }
   .drop { max-width: 28rem; }
   .opener { width: 100%; display: flex; justify-content: space-between; min-height: 44px; align-items: center; border-radius: 10px; }

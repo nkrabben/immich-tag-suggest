@@ -18,6 +18,7 @@ coverage_router = APIRouter(prefix="/api/coverage")
 class Setup(BaseModel):
     tag_id: str | None = None  # null with no categories = not set up
     category_ids: list[str] = Field(default=[], max_length=20)
+    multi_ids: list[str] = Field(default=[], max_length=20)  # categories that take several tags
     group: bool = True  # sort near-identical shots together
 
 
@@ -36,6 +37,7 @@ def get_setup(ctx: Ctx = Depends(get_ctx)) -> dict:
         "tag_id": conf.get("tag_id") if conf.get("tag_id") in live else None,
         "group": conf.get("group", True),
         "category_ids": [c for c in conf.get("category_ids", []) if c in live],
+        "multi_ids": [c for c in conf.get("multi_ids", []) if c in live],
         "tags": [{"id": t.id, "name": t.value, "photo_count": t.photo_count,
                   "options": [{"id": o.id, "name": o.value.removeprefix(t.value + "/")} for o in opts.get(t.id, [])]}
                  for t in tags],
@@ -55,7 +57,8 @@ def put_setup(body: Setup, ctx: Ctx = Depends(get_ctx)) -> dict:
                 categories.check_setup(tags, body.tag_id, ids)
             except SortError as e:
                 raise HTTPException(422, str(e))
-        set_setting(s, "sort", {"tag_id": body.tag_id, "category_ids": ids, "group": body.group})
+        set_setting(s, "sort", {"tag_id": body.tag_id, "category_ids": ids, "group": body.group,
+                               "multi_ids": [c for c in ids if c in body.multi_ids]})
     return get_setup(ctx)
 
 
@@ -90,7 +93,7 @@ def photos(cursor: str | None = None, limit: int = 40, category: str | None = No
 
         return {
             "configured": True, "tag": sc.title, "total": lib.total, "left": len(lib.photos),
-            "categories": [{"id": c.id, "name": c.name, "options": [
+            "categories": [{"id": c.id, "name": c.name, "multi": c.multi, "options": [
                 # "Place/Beach" reads as "Beach" under the heading "Place".
                 {"id": o.id, "name": o.value.removeprefix(c.name + "/"), "photo_count": o.photo_count}
                 for o in c.options.values()]} for c in cats],
@@ -120,9 +123,13 @@ def left(ctx: Ctx = Depends(get_ctx)) -> dict:
 
 class Save(BaseModel):
     asset_ids: list[str] = Field(min_length=1, max_length=categories.GROUP_MAX)
-    choices: dict[str, str | None] = {}  # category -> tag, null = none fits
-    new_tags: dict[str, str] = {}  # category -> name of a tag to create there
+    choices: dict[str, list[str] | str | None] = {}  # category -> tag(s); null or [] = none fits
+    new_tags: dict[str, list[str] | str] = {}  # category -> name(s) of tags to create there
     category: str | None = None  # set when going through one category's gaps
+
+
+def _list(v: list[str] | str | None) -> list[str]:
+    return [] if v is None else [v] if isinstance(v, str) else v
 
 
 @router.post("/save")
@@ -135,7 +142,9 @@ def save(body: Save, ctx: Ctx = Depends(get_ctx)) -> dict:
                 if sc is None:
                     raise SortError("Sorting isn't set up")
                 lib = categories.library(s, db, owner, sc.photos, sc.cats)
-            return categories.save(s, ctx.writer, sc.tags, sc.cats, lib, body.asset_ids, body.choices, body.new_tags)
+            return categories.save(s, ctx.writer, sc.tags, sc.cats, lib, body.asset_ids,
+                                   {c: _list(v) for c, v in body.choices.items()},
+                                   {c: _list(v) for c, v in body.new_tags.items()})
     except (SortError, SafetyError) as e:
         raise HTTPException(409, str(e))
 

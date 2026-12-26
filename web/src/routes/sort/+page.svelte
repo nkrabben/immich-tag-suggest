@@ -6,14 +6,15 @@
   import Photo from '$lib/Photo.svelte';
 
   type Option = { id: string; name: string; photo_count: number };
-  type Category = { id: string; name: string; options: Option[] };
+  type Category = { id: string; name: string; multi: boolean; options: Option[] };
   type Answer = { tagged: string[]; none: boolean; pick: string | null; top: string[] };
   type Answers = Record<string, Answer>;
   type Shot = { asset_id: string; thumb: string; immich_url: string; answers: Answers };
   // One photo, or a group of near-identical shots that share one set of answers.
   type Unit = { photos: Shot[]; answers: Answers; analysed: boolean };
-  // A tag, null for "None", or a tag to create.
-  type Choice = string | null | { create: string };
+  // Tags, or tags to create; null for "None". More than one only where the category allows it.
+  type Pick = string | { create: string };
+  type Choice = Pick[] | null;
   type Batch = { configured: boolean; tag: string; total: number; left: number; categories: Category[]; items: Unit[]; next: string | null };
 
   // From a tag's coverage: go through that category's gaps instead of the setup's tag.
@@ -32,6 +33,7 @@
   let out = $state(new Set<string>()); // shots taken out of the group
   let shown = $state(0); // which shot of the group is on screen
   let more = $state<string | null>(null); // category whose full list is open
+  let pinned = $state<string[]>([]); // its tags picked when it opened: listed first, so nothing moves while picking
   let q = $state('');
   let before: Record<string, Record<string, Choice>> = {}; // by parent: the choices its "None" replaced
   let last = $state<{ action: number; unit: Unit; choice: Record<string, Choice>; out: Set<string>; rest: number } | null>(null);
@@ -60,8 +62,10 @@
   });
 
   const within = $derived(cur ? cur.photos.filter((p) => !out.has(p.asset_id)) : []);
-  const optionName = (c: Category, ch: Choice | undefined) =>
-    ch && typeof ch === 'object' ? ch.create : c.options.find((o) => o.id === ch)?.name;
+  const ids = (c: string) => (choice[c] ?? []).filter((p) => typeof p === 'string');
+  const creates = (c: string) => (choice[c] ?? []).filter((p) => typeof p === 'object').map((p) => p.create);
+  const same = (p: Pick, t: Pick) => typeof p === 'object' && typeof t === 'object' ? p.create === t.create : p === t;
+  const isOn = (c: string, t: Pick) => (choice[c] ?? []).some((p) => same(p, t));
 
   function show(kept?: Record<string, Choice>, keptOut?: Set<string>) {
     more = null;
@@ -69,7 +73,7 @@
     before = {};
     out = keptOut ?? new Set();
     shown = 0;
-    choice = kept ?? Object.fromEntries(Object.entries(items[0]?.answers ?? {}).filter(([, a]) => a.pick && !done(a)).map(([c, a]) => [c, a.pick]));
+    choice = kept ?? Object.fromEntries(Object.entries(items[0]?.answers ?? {}).filter(([, a]) => a.pick && !done(a)).map(([c, a]) => [c, [a.pick!]]));
   }
 
   async function load(cursor: string | null) {
@@ -115,16 +119,15 @@
     const saved = within;
     const kept = { ...choice };
     try {
-      const [choices, new_tags]: [Record<string, string | null>, Record<string, string>] = [{}, {}];
+      const [choices, new_tags]: [Record<string, string[]>, Record<string, string[]>] = [{}, {}];
       for (const c of todo) {
-        const ch = kept[c.id];
-        if (ch && typeof ch === 'object') new_tags[c.id] = ch.create;
-        else choices[c.id] = ch ?? null; // not picked = None
+        choices[c.id] = ids(c.id); // nothing picked = None
+        if (creates(c.id).length) new_tags[c.id] = creates(c.id);
       }
       const r = await api.post<any>('/api/sort/save', { asset_ids: saved.map((p) => p.asset_id), choices, new_tags, category: gap });
       for (const n of r.created) {
         info?.categories.find((c) => c.id === n.category_id)?.options.push({ id: n.id, name: n.name, photo_count: 0 });
-        kept[n.category_id] = n.id;
+        kept[n.category_id] = (kept[n.category_id] ?? []).map((p) => (same(p, { create: n.name }) ? n.id : p));
       }
       const failed = new Set(r.failed.map((x: any) => x.asset_id));
       if (failed.size) toast(`Immich didn't take a tag for ${failed.size} photo(s): ${r.failed[0].error}`, 'error');
@@ -181,12 +184,26 @@
   // Offer to create what was typed, unless a tag has exactly that name.
   function creatable(c: Category): string {
     const n = q.trim().replace(/\s+/g, ' ');
-    return n && !n.includes('/') && !c.options.some((o) => o.name.toLowerCase() === n.toLowerCase()) ? n : '';
+    return n && !n.includes('/') && ![...c.options.map((o) => o.name), ...creates(c.id)].some((o) => o.toLowerCase() === n.toLowerCase()) ? n : '';
   }
 
-  function pick(c: string, t: Choice) {
-    choice[c] = t;
+  function pick(c: Category, t: Pick | null) {
+    q = '';
+    if (t && c.multi) {
+      // The list stays open for the next one; a second tap takes a tag back.
+      const had = choice[c.id] ?? [];
+      const now = isOn(c.id, t) ? had.filter((p) => !same(p, t)) : [...had, t];
+      if (now.length) choice[c.id] = now;
+      else delete choice[c.id];
+      return;
+    }
+    choice[c.id] = t ? [t] : null;
     more = null;
+  }
+
+  function toggleList(c: string) {
+    more = more === c ? null : c;
+    pinned = ids(c);
     q = '';
   }
 
@@ -194,16 +211,16 @@
 
   // None for every category under a parent; a second tap puts the choices back.
   function noneFor(parent: string, cats: Category[]) {
-    const ids = cats.map((c) => c.id);
-    const others = Object.entries(choice).filter(([c]) => !ids.includes(c));
+    const under = cats.map((c) => c.id);
+    const others = Object.entries(choice).filter(([c]) => !under.includes(c));
     let mine: [string, Choice][];
     if (allNone(cats)) {
-      const recommended = ids.flatMap((c): [string, Choice][] => (cur.answers[c].pick ? [[c, cur.answers[c].pick]] : []));
+      const recommended = under.flatMap((c): [string, Choice][] => (cur.answers[c].pick ? [[c, [cur.answers[c].pick!]]] : []));
       mine = before[parent] ? Object.entries(before[parent]) : recommended;
       delete before[parent];
     } else {
-      before[parent] = Object.fromEntries(Object.entries(choice).filter(([c]) => ids.includes(c)));
-      mine = ids.map((c) => [c, null]);
+      before[parent] = Object.fromEntries(Object.entries(choice).filter(([c]) => under.includes(c)));
+      mine = under.map((c) => [c, null]);
     }
     choice = Object.fromEntries([...others, ...mine]);
     more = null;
@@ -212,13 +229,12 @@
 
   const matches = (o: Option) => o.name.toLowerCase().includes(q.trim().toLowerCase());
 
-  // The likeliest tags, plus one picked from the full list.
+  // The likeliest tags, plus any picked from the full list.
   function chips(c: Category, a: Answer): Option[] {
-    const ids = [...a.top];
-    if (!ids.length) ids.push(...[...c.options].sort((x, y) => y.photo_count - x.photo_count).slice(0, 4).map((o) => o.id));
-    const ch = choice[c.id];
-    if (typeof ch === 'string' && !ids.includes(ch)) ids.push(ch);
-    return ids.map((i) => c.options.find((o) => o.id === i)).filter((o) => !!o);
+    const first = [...a.top];
+    if (!first.length) first.push(...[...c.options].sort((x, y) => y.photo_count - x.photo_count).slice(0, 4).map((o) => o.id));
+    first.push(...(more === c.id ? pinned : ids(c.id)).filter((i) => !first.includes(i)));
+    return first.map((i) => c.options.find((o) => o.id === i)).filter((o) => !!o);
   }
 
   function onKey(e: KeyboardEvent) {
@@ -237,7 +253,7 @@
 <svelte:window onkeydown={onKey} />
 
 {#snippet tag(c: Category, o: Option)}
-  <button class={['chip', { on: choice[c.id] === o.id }]} aria-pressed={choice[c.id] === o.id} onclick={() => pick(c.id, o.id)}>{o.name}</button>
+  <button class={['chip', { on: isOn(c.id, o.id) }]} aria-pressed={isOn(c.id, o.id)} onclick={() => pick(c, o.id)}>{o.name}</button>
 {/snippet}
 
 <div class="top row">
@@ -294,7 +310,8 @@
           <h2>{c.name}
             {#if done(a)}<span class="muted note">already set</span>
             {:else if choice[c.id] === undefined}<span class="note ask">None unless you pick</span>
-            {:else if a.pick && choice[c.id] === a.pick}<span class="muted note">recommended</span>{/if}
+            {:else if a.pick && choice[c.id]?.length === 1 && isOn(c.id, a.pick)}<span class="muted note">recommended</span>{/if}
+            {#if c.multi && !done(a)}<span class="muted note">pick any number</span>{/if}
           </h2>
           {#if done(a)}
             <div class="chips">
@@ -309,16 +326,16 @@
             <div class="chips">
               {#each open ? first.filter(matches) : first as o (o.id)}{@render tag(c, o)}{/each}
               {#if !open || !q.trim()}
-                {#if choice[c.id] && typeof choice[c.id] === 'object'}<button class="chip on" aria-pressed="true">{optionName(c, choice[c.id])} <span class="new">new</span></button>{/if}
-                <button class={['chip', { on: choice[c.id] === null }]} aria-pressed={choice[c.id] === null} onclick={() => pick(c.id, null)}>None</button>
+                {#each creates(c.id) as n (n)}<button class="chip on" aria-pressed="true" onclick={() => pick(c, { create: n })}>{n} <span class="new">new</span></button>{/each}
+                <button class={['chip', { on: choice[c.id] === null }]} aria-pressed={choice[c.id] === null} onclick={() => pick(c, null)}>None</button>
               {/if}
               {#if open}
                 {#each rest.filter(matches) as o (o.id)}{@render tag(c, o)}{/each}
                 {#if creatable(c)}
-                  <button class="chip create" onclick={() => pick(c.id, { create: creatable(c) })}>+ Create “{creatable(c)}” in {c.name}</button>
+                  <button class="chip create" onclick={() => pick(c, { create: creatable(c) })}>+ Create “{creatable(c)}” in {c.name}</button>
                 {/if}
               {/if}
-              <button class="chip text" aria-expanded={open} onclick={() => { more = open ? null : c.id; q = ''; }}>{open ? 'Show fewer' : rest.length ? `${rest.length} more…` : 'New tag…'}</button>
+              <button class="chip text" aria-expanded={open} onclick={() => toggleList(c.id)}>{open ? 'Show fewer' : rest.length ? `${rest.length} more…` : 'New tag…'}</button>
             </div>
           {/if}
         </section>
