@@ -191,8 +191,11 @@ the categories in Settings → Sorting.
   but leaves the new tag itself in Immich.
 - **No run needed.** These tags don't have to be tracked. Photos are looked at
   when you open the page, and each batch of 40 learns from the last.
-- **The starting tag is never removed.** A photo leaves the list once every
-  category has a tag or "None", and comes back if you remove that tag in Immich.
+- **The starting tag is removed** once every category has a tag or "None", and
+  only after Immich has taken all the new tags. Undo puts it back. Only the tag
+  itself goes: a photo listed because of a child tag keeps that one. Photos that
+  were already sorted keep the tag until you tap "Remove it" on the Sort page.
+  Can be turned off in Settings → Sorting.
 - Only your own photos on the main server are listed. Settings → "Never suggest
   photos with these tags" doesn't apply to the starting tag's photos, because you
   picked that tag. It does apply to coverage, gaps and mistakes.

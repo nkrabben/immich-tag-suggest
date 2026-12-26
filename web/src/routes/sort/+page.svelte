@@ -17,7 +17,7 @@
   // Tags, or tags to create; null for "None". More than one only where the category allows it.
   type Pick = string | { create: string };
   type Choice = Pick[] | null;
-  type Batch = { configured: boolean; tag: string; total: number; left: number; categories: Category[]; items: Unit[]; next: string | null };
+  type Batch = { configured: boolean; tag: string; total: number; left: number; still_tagged: number; categories: Category[]; items: Unit[]; next: string | null };
 
   // From a tag's coverage: go through that category's gaps instead of the setup's tag.
   const gap = page.url.searchParams.get('category');
@@ -46,7 +46,7 @@
   let pinned = $state<string[]>([]); // its tags picked when it opened: listed first, so nothing moves while picking
   let q = $state('');
   let before: Record<string, Record<string, Choice>> = {}; // by parent: the choices its "None" replaced
-  let last = $state<{ action: number; unit: Unit; choice: Record<string, Choice>; out: Set<string>; rest: number } | null>(null);
+  let last = $state<{ action: number; unit: Unit | null; choice: Record<string, Choice>; out: Set<string>; rest: number } | null>(null);
   let undoTimer: ReturnType<typeof setTimeout>;
 
   const cur = $derived(items[0]);
@@ -182,6 +182,7 @@
       last = { action: r.action_id, unit, choice: kept, out: keptOut, rest: saved.length - failed.size };
       clearTimeout(undoTimer);
       undoTimer = setTimeout(() => (last = null), 29000); // the server allows 30 s
+      if (r.untag_error) toast(`Saved, but Immich kept ${info?.tag} on it: ${r.untag_error}`, 'error');
       if (failed.size) {
         // Stay on what wasn't saved: moving on would look like it worked.
         items = [{ ...unit, photos: unit.photos.filter((p) => failed.has(p.asset_id)) }, ...items.slice(1)];
@@ -209,11 +210,34 @@
     saving = true;
     try {
       await api.post('/api/sort/undo', { action_id: l.action });
+      if (!l.unit) { // the tag taken off photos sorted earlier
+        grid ? gridEl?.reload() : restart();
+        return;
+      }
       const ids = new Set(l.unit.photos.map((p) => p.asset_id));
       items = [l.unit, ...(grid ? [] : items.filter((i) => !i.photos.some((p) => ids.has(p.asset_id))))];
       gridEl?.reload();
       left += l.rest;
       show(l.choice, l.out);
+      refreshStatus();
+    } catch (e: any) {
+      toast(e.message, 'error');
+    } finally {
+      saving = false;
+    }
+  }
+
+  // Photos that were done before the app removed the tag.
+  async function untagSorted() {
+    if (saving || !info) return;
+    saving = true;
+    try {
+      const r = await api.post<any>('/api/sort/untag');
+      if (r.error) toast(`Immich kept it on ${r.failed} photo(s): ${r.error}`, 'error');
+      info.still_tagged = r.failed;
+      last = { action: r.action_id, unit: null, choice: {}, out: new Set(), rest: 0 };
+      clearTimeout(undoTimer);
+      undoTimer = setTimeout(() => (last = null), 29000);
       refreshStatus();
     } catch (e: any) {
       toast(e.message, 'error');
@@ -314,6 +338,12 @@
   {#if gap}<a class="muted" href="/tags/{gap}">Back to tag</a>{:else}<a class="muted" href="/settings/sorting">Set up</a>{/if}
 </div>
 
+{#if info?.configured && info.still_tagged && !(grid && cur)}
+  <div class="row still">
+    <span>{info.still_tagged} sorted photo{info.still_tagged === 1 ? ' still has' : 's still have'} the tag {info.tag}.</span>
+    <button onclick={untagSorted} disabled={saving}>Remove it</button>
+  </div>
+{/if}
 {#if grid || info?.configured}
   <div class="seg view" role="group" aria-label="View">
     <button class={{ on: !grid }} aria-pressed={!grid} onclick={() => setView(false)}>One by one</button>
@@ -427,6 +457,7 @@
 <style>
   .top { margin-bottom: .75rem; }
   .top h1 { margin: 0; }
+  .still { justify-content: space-between; margin-bottom: .75rem; padding: .4rem .4rem .4rem .8rem; background: var(--panel); border-radius: 12px; }
   .view { margin-bottom: .75rem; }
   .keep { margin: 0 0 .4rem; }
   .empty { text-align: center; padding: 2rem; }

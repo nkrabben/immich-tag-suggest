@@ -113,7 +113,8 @@ class PendingWrite(Base):
     kind: Mapped[str] = mapped_column(String)  # tag_add|tag_remove
     immich_tag_id: Mapped[str] = mapped_column(String)
     asset_id: Mapped[str] = mapped_column(String)  # always a tag owner's asset
-    # For a tag_remove that is half of a tag change: the tag_add it depends on.
+    # For a tag_remove that waits for added tags: the last tag_add it depends on.
+    # For that tag_add: the one before it, and so on. Set only by Sort and Mistakes.
     decision_ref: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     status: Mapped[str] = mapped_column(String, default="queued")
@@ -242,8 +243,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # [{"id": immich_tag_id, "name": ...}]; names refreshed each run.
     "exclude_tags": [],
     # Sort: photos with tag_id get a tag from each category (a parent tag), or
-    # several from those in multi_ids.
-    "sort": {"tag_id": None, "category_ids": [], "multi_ids": []},
+    # several from those in multi_ids. untag: then tag_id itself is removed.
+    "sort": {"tag_id": None, "category_ids": [], "multi_ids": [], "untag": True},
     "mistakes": None,  # {category: possible mistakes when last checked}, for Home
     "dry_run": True,
     "model_fingerprint": None,

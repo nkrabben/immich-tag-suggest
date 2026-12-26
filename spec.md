@@ -440,7 +440,8 @@ Safety:
 - Never write SQL against Immich (enforced by the read-only role)
 - Never remove a real (non-/suggested) tag from a photo, except when the
   user undoes their own accept within the undo window, or taps "Change to"
-  on that photo in Review → Mistakes
+  on that photo in Review → Mistakes, or finishes sorting it (the sorted tag
+  only, and only once every new tag was added; can be turned off)
 - Never write to, or create tags for, any user other than the tag owner
 - Never write to Immich's media folder (mounted read-only)
 - Never read, score, or display hidden or trashed assets, or photos of
@@ -535,7 +536,8 @@ Scheduler, incremental runs and hardening come after it.
   reject removes /suggested; undo reverts only what that action did;
   no write is ever sent for another user's photo;
   queue Apply sends exactly the queued writes, Discard sends none
-- ✓ A real (non-/suggested) tag is never removed except by undo
+- ✓ A real (non-/suggested) tag is never removed except by undo, a changed
+  mistake, or finishing a photo in Sort
 - ✓ docker compose up with only env vars set gives a working app
 - ✓ README: setup, read-only Postgres role SQL, API key scopes, sidecar
   note, go-live checklist
@@ -619,9 +621,12 @@ fixture embeddings), Playwright smoke test for Review.
   each, balanced), exact leave-one-out scores. Preselects when the lead over the
   runner-up reaches the point of 85% held-out precision and the photo is at least
   as typical as the 10th percentile of the tag's own photos.
-- Writes go through Writer as tag_add only. The sorted tag is never removed (the
-  user does that by hand). Undo is the shared 30 s undo, and reverts only what
-  the action added.
+- Writes go through Writer. Once a photo has every answer the sorted tag itself
+  (not its child tags) is removed (user's request, 2026-12-25, replacing "never
+  removed"; setting `untag`). In dry run the removal waits for every tag_add on
+  that photo: they are chained through decision_ref, and one failure keeps the
+  tag. POST /api/sort/untag clears it from photos sorted before. Undo is the
+  shared 30 s undo, and puts the tag back.
 - API: GET/PUT /api/sort/setup, GET /api/sort, POST /api/sort/save, /api/sort/undo.
 
 ## Layout by job, and what came with it (user's request, 2026-12-25)

@@ -3,7 +3,7 @@
   import { onMount } from 'svelte';
   import { api } from '$lib/api';
 
-  type All = { configured: boolean; tag: string; total: number; left: number; photos: [string, string][] };
+  type All = { configured: boolean; tag: string; total: number; left: number; still_tagged: number; photos: [string, string][] };
   let { query, busy, onload, ontag }: {
     query: string; busy: boolean; onload: (a: All) => void; ontag: (ids: string[]) => void;
   } = $props();

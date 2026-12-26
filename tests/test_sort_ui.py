@@ -79,7 +79,7 @@ def test_sort_flow(server, page, world):  # noqa: F811
     page.wait_for_function("document.querySelector('[data-testid=left]').textContent.includes('59 of 60')")
     assert img.get_attribute("src") != first
     q = server["http"].get("/api/pending-writes").json()["items"]
-    assert [(w["kind"], w["immich_tag_id"]) for w in q] == [("tag_add", world.tags["Place/Moon"])]
+    assert [(w["kind"], w["immich_tag_id"]) for w in q] == [("tag_remove", world.tags["Inbox"]), ("tag_add", world.tags["Place/Moon"])]
 
     # Undo brings the photo back with the same choices.
     page.get_by_role("button", name="Undo").click()
@@ -94,7 +94,7 @@ def test_sort_flow(server, page, world):  # noqa: F811
     shot("sort-new.png")
     page.get_by_role("button", name="Save & next").click()
     page.wait_for_function("document.querySelector('[data-testid=left]').textContent.includes('59 of 60')")
-    assert server["http"].get("/api/pending-writes").json()["items"][0]["tag_name"].endswith("Lake (new)")
+    assert server["http"].get("/api/pending-writes").json()["items"][1]["tag_name"].endswith("Lake (new)")
     place.get_by_role("button", name=MORE).click()
     assert place.get_by_role("button", name="Lake").is_visible()
     page.get_by_role("button", name="Undo").click()
@@ -162,7 +162,7 @@ def test_none_for_all_under_a_parent(server, page, world):  # noqa: F811
     page.get_by_role("button", name="Save & next").click()
     page.wait_for_function("document.querySelector('[data-testid=left]').textContent.includes('59 of 60')")
     q = server["http"].get("/api/pending-writes").json()["items"]
-    assert [w["immich_tag_id"] for w in q] == [world.tags["Subject/Dog"]]
+    assert [w["immich_tag_id"] for w in q] == [world.tags["Inbox"], world.tags["Subject/Dog"]]
     page.reload()
     page.get_by_test_id("left").wait_for()
     assert "59 of 60" in page.get_by_test_id("left").inner_text()  # the unpicked ones stay answered
@@ -199,7 +199,7 @@ def test_several_tags(server, page, world):  # noqa: F811
         page.screenshot(path=str(SHOTS / "multi-sort.png"), full_page=True)
     page.get_by_role("button", name="Save & next").click()
     page.wait_for_function("document.querySelector('[data-testid=left]').textContent.includes('59 of 60')")
-    names = [w["tag_name"] for w in server["http"].get("/api/pending-writes").json()["items"]]
+    names = [w["tag_name"] for w in server["http"].get("/api/pending-writes").json()["items"] if w["kind"] == "tag_add"]
     assert len(names) == 4 and sum("Subject" in n for n in names) == 3
     page.get_by_role("button", name="Undo").click()
     page.wait_for_function("document.querySelector('[data-testid=left]').textContent.includes('60 of 60')")
@@ -281,9 +281,22 @@ def test_grid(server, page, world):  # noqa: F811
     page.wait_for_function("document.querySelectorAll('.tile').length === 58")
     page.locator(".tile").nth(1).dblclick()
     page.get_by_role("button", name="Close full screen").click()
+    # Sorted while removal was off: one tap takes the tag off, and Undo works.
+    setup = {"tag_id": world.tags["Inbox"], "category_ids": cats}
+    server["http"].put("/api/sort/setup", json={**setup, "untag": False})
+    a = tiles.first.get_attribute("data-asset")
+    server["http"].post("/api/sort/save", json={"asset_ids": [a], "choices": dict.fromkeys(cats)})
+    server["http"].put("/api/sort/setup", json=setup)
+    page.reload()
+    page.get_by_text("1 sorted photo still has the tag Inbox.").wait_for()
+    if SHOTS:
+        page.screenshot(path=str(SHOTS / "still.png"))
+    page.get_by_role("button", name="Remove it").click()
+    page.get_by_role("button", name="Undo").click()
+    page.get_by_role("button", name="Remove it").wait_for()
     # A day's heading picks everything taken that day.
     page.locator(".day").first.click()
-    page.get_by_role("button", name="Tag 58 photos").wait_for()
+    page.get_by_role("button", name="Tag 57 photos").wait_for()
     page.get_by_role("button", name="Clear").click()
     page.get_by_role("button", name="One by one").click()
     page.get_by_role("button", name="Skip").wait_for()

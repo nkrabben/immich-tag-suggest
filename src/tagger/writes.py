@@ -9,10 +9,11 @@ Safety rules enforced here, not left to callers:
 - writes only ever touch the tag owner's assets (owner checked against
   Immich's DB at write time, not just trusted from our own rows)
 - a real (non-/suggested) tag is only removed when allow_real_remove=True.
-  Two callers pass it: undo, for a tag the app itself added, and "Change to" in
-  Review → Mistakes, for the one photo and tag the user tapped
-- a removal that is half of a change (decision_ref) is sent only once the new
-  tag was added, so a failure never leaves the photo without either
+  Three callers pass it: undo, for a tag the app itself added; "Change to" in
+  Review → Mistakes, for the one photo and tag the user tapped; and Sort, for
+  the tag being sorted, on photos that are done
+- a removal that depends on added tags (decision_ref) is sent only once all of
+  them were added, so a failure never leaves the photo with less than it had
 """
 
 from __future__ import annotations
@@ -108,7 +109,7 @@ class Writer:
         kind: str,
         immich_tag_id: str,
         asset_ids: Sequence[str],
-        decision_ref: int | None = None,
+        decision_ref: int | dict[str, int] | None = None,  # one, or one per asset
         allow_real_remove: bool = False,
     ) -> list[PendingWrite]:
         if kind not in ("tag_add", "tag_remove"):
@@ -119,8 +120,9 @@ class Writer:
         if kind == "tag_remove" and not allow_real_remove and not self._is_suggested_tag(s, immich_tag_id):
             raise SafetyError(f"refusing to remove real tag {immich_tag_id} outside undo")
 
+        refs = decision_ref if isinstance(decision_ref, dict) else dict.fromkeys(asset_ids, decision_ref)
         rows = [
-            PendingWrite(kind=kind, immich_tag_id=immich_tag_id, asset_id=a, decision_ref=decision_ref)
+            PendingWrite(kind=kind, immich_tag_id=immich_tag_id, asset_id=a, decision_ref=refs.get(a))
             for a in asset_ids
         ]
         s.add_all(rows)
@@ -193,10 +195,13 @@ class Writer:
     def _may_send(s: Session, r: PendingWrite) -> bool:
         if r.kind != "tag_remove" or r.decision_ref is None:
             return True
-        add = s.get(PendingWrite, r.decision_ref)
-        if add is not None and add.status == "applied":
+        # Added tags are linked to the one before, so this covers them all.
+        ref: int | None = r.decision_ref
+        while ref is not None and (add := s.get(PendingWrite, ref)) is not None and add.status == "applied":
+            ref = add.decision_ref
+        if ref is None:
             return True
-        r.status, r.error_text = "failed", "kept: the new tag wasn't added"
+        r.status, r.error_text = "failed", "kept: a new tag wasn't added"
         return False
 
     def _resolve_placeholders(self, s: Session, rows: list[PendingWrite]) -> None:

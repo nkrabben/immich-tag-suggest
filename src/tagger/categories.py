@@ -264,6 +264,7 @@ class Scope:
     cats: list[Category]
     photos: dict[str, str]  # asset -> taken. Own only: tags can't be written to anyone else's.
     tags: dict[str, ImmichTag]
+    untag: str | None = None  # the tag to remove from photos that are done
 
 
 def scope(s: Session, db: ImmichDB, owner: str, category: str | None = None, year: str | None = None) -> Scope | None:
@@ -275,7 +276,8 @@ def scope(s: Session, db: ImmichDB, owner: str, category: str | None = None, yea
         if found is None:
             return None
         source, cats = found
-        return Scope(source.value, cats, db.taken_at(owner, db.tag_asset_ids(owner, source.id, include_descendants=True)), tags)
+        return Scope(source.value, cats, db.taken_at(owner, db.tag_asset_ids(owner, source.id, include_descendants=True)), tags,
+                     source.id if (get_setting(s, "sort") or {}).get("untag", True) else None)
     cats = every_category(s, tags, category)
     if not cats:
         raise SortError("This category no longer has tags to choose from")
@@ -482,9 +484,10 @@ def settle(s: Session, db: ImmichDB, writer: Writer, owner: str, cat: Category, 
 
 
 def save(s: Session, writer: Writer, tags: dict[str, ImmichTag], cats: list[Category], lib: Library,
-         assets: list[str], choices: dict[str, list[str]], new: dict[str, list[str]]) -> dict:
-    """Record the answers for one photo or group, and add the chosen tags. Never
-    removes a tag. choices: category -> tags, empty = none fits; new: category ->
+         assets: list[str], choices: dict[str, list[str]], new: dict[str, list[str]],
+         untag: str | None = None, carrying: set[str] = frozenset()) -> dict:
+    """Record the answers for one photo or group, and add the chosen tags. Then
+    take the tag `untag` off those of them carrying it. choices: category -> tags, empty = none fits; new: category ->
     names of tags to create there."""
     left = {a for a, _ in lib.photos}
     if not assets or any(a not in left for a in assets):
@@ -529,11 +532,56 @@ def save(s: Session, writer: Writer, tags: dict[str, ImmichTag], cats: list[Cate
             a.write_id = first[asset].id if first else None
             a.action_id, a.created_at = action.id, utcnow()
             s.add(a)
-    log_writes(action, writes)
     failed = [w for w in writes if w.status == "failed"]
+    # Every category is answered now, except where Immich refused a tag.
+    done = carrying - {w.asset_id for w in failed}
+    off = untag_done(s, writer, untag, [a for a in assets if a in done], cats) if untag else []
+    writes += off
+    log_writes(action, writes)
     return {"action_id": action.id, "created": created,
             "queued": sum(w.status == "queued" for w in writes), "applied": sum(w.status == "applied" for w in writes),
-            "failed": [{"asset_id": w.asset_id, "tag_id": w.immich_tag_id, "error": w.error_text} for w in failed]}
+            "failed": [{"asset_id": w.asset_id, "tag_id": w.immich_tag_id, "error": w.error_text} for w in failed],
+            "untag_error": next((w.error_text for w in off if w.status == "failed"), None)}
+
+
+def still_tagged(s: Session, db: ImmichDB, owner: str, sc: Scope, lib: Library) -> list[str]:
+    """Photos that are done but still carry the sorted tag: sorted before the app
+    removed it, answered elsewhere, or a removal that failed."""
+    if not sc.untag:
+        return []
+    going = set(s.scalars(select(PendingWrite.asset_id).where(
+        PendingWrite.status == "queued", PendingWrite.kind == "tag_remove", PendingWrite.immich_tag_id == sc.untag)))
+    left = {a for a, _ in lib.photos}
+    return sorted(a for _, a in db.tag_links(owner, [sc.untag]) if a in sc.photos and a not in left and a not in going)
+
+
+def untag_done(s: Session, writer: Writer, tag: str, assets: list[str], cats: list[Category]) -> list[PendingWrite]:
+    """Remove the sorted tag. For tags still queued on a photo, the removal waits
+    until every one of them has been added."""
+    ours = {c.id for c in cats}
+    options_ = {o for c in cats for o in c.options}
+    want = set(assets)
+    last: dict[str, int] = {}
+    for w in s.scalars(select(PendingWrite).where(PendingWrite.status == "queued", PendingWrite.kind == "tag_add")
+                       .order_by(PendingWrite.id)):
+        new = split_new_tag(w.immich_tag_id)
+        if w.asset_id in want and (w.immich_tag_id in options_ or (new and new[0] in ours)):
+            w.decision_ref = last.get(w.asset_id)
+            last[w.asset_id] = w.id
+    s.flush()
+    return writer.request(s, "tag_remove", tag, assets, decision_ref=last, allow_real_remove=True)
+
+
+def untag_leftovers(s: Session, writer: Writer, sc: Scope, assets: list[str]) -> dict:
+    assert sc.untag
+    action = ActionLog(suggestion_ids=[], decision="untag", writes_performed=[])
+    s.add(action)
+    s.flush()
+    writes = untag_done(s, writer, sc.untag, assets, sc.cats)
+    log_writes(action, writes)
+    bad = [w for w in writes if w.status == "failed"]
+    return {"action_id": action.id, "removed": len(writes) - len(bad), "failed": len(bad),
+            "error": bad[0].error_text if bad else None}
 
 
 def log_writes(action: ActionLog, writes: list[PendingWrite]) -> None:

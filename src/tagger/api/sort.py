@@ -19,6 +19,7 @@ class Setup(BaseModel):
     tag_id: str | None = None  # null with no categories = not set up
     category_ids: list[str] = Field(default=[], max_length=20)
     multi_ids: list[str] = Field(default=[], max_length=20)  # categories that take several tags
+    untag: bool = True  # take tag_id off a photo once every category is answered
     group: bool = True  # sort near-identical shots together
 
 
@@ -36,6 +37,7 @@ def get_setup(ctx: Ctx = Depends(get_ctx)) -> dict:
         # Tags deleted in Immich drop out here, so saving again repairs the setup.
         "tag_id": conf.get("tag_id") if conf.get("tag_id") in live else None,
         "group": conf.get("group", True),
+        "untag": conf.get("untag", True),
         "category_ids": [c for c in conf.get("category_ids", []) if c in live],
         "multi_ids": [c for c in conf.get("multi_ids", []) if c in live],
         "tags": [{"id": t.id, "name": t.value, "photo_count": t.photo_count,
@@ -57,7 +59,7 @@ def put_setup(body: Setup, ctx: Ctx = Depends(get_ctx)) -> dict:
                 categories.check_setup(tags, body.tag_id, ids)
             except SortError as e:
                 raise HTTPException(422, str(e))
-        set_setting(s, "sort", {"tag_id": body.tag_id, "category_ids": ids, "group": body.group,
+        set_setting(s, "sort", {"tag_id": body.tag_id, "category_ids": ids, "group": body.group, "untag": body.untag,
                                "multi_ids": [c for c in ids if c in body.multi_ids]})
     return get_setup(ctx)
 
@@ -85,10 +87,11 @@ def photos(cursor: str | None = None, limit: int = 40, category: str | None = No
             rest = [p for p in rest if (p[1], p[0]) < (taken, asset)]
         units, more = categories.next_units(db, cats, lib, rest, limit, (get_setting(s, "sort") or {}).get("group", True))
         last = next((p for p in rest if units and p[0] == units[-1].photos[-1]), None)
-        return _batch(ctx, sc, lib, units, f"{last[1]}|{last[0]}" if more and last else None)
+        return _batch(ctx, sc, lib, units, len(categories.still_tagged(s, db, owner, sc, lib)), f"{last[1]}|{last[0]}" if more and last else None)
 
 
-def _batch(ctx: Ctx, sc: categories.Scope, lib: categories.Library, units: list[categories.Unit], next_: str | None) -> dict:
+def _batch(ctx: Ctx, sc: categories.Scope, lib: categories.Library, units: list[categories.Unit], still_tagged: int,
+           next_: str | None) -> dict:
     url = ctx.cfg.public_url
     cats = sc.cats
 
@@ -102,7 +105,7 @@ def _batch(ctx: Ctx, sc: categories.Scope, lib: categories.Library, units: list[
         return out
 
     return {
-        "configured": True, "tag": sc.title, "total": lib.total, "left": len(lib.photos),
+        "configured": True, "tag": sc.title, "total": lib.total, "left": len(lib.photos), "still_tagged": still_tagged,
         "categories": [{"id": c.id, "name": c.name, "multi": c.multi, "options": [
             # "Place/Beach" reads as "Beach" under the heading "Place".
             {"id": o.id, "name": o.value.removeprefix(c.name + "/"), "photo_count": o.photo_count}
@@ -129,6 +132,7 @@ def all_photos(category: str | None = None, year: str | None = None, ctx: Ctx = 
             return {"configured": False}
         lib = categories.library(s, db, owner, sc.photos, sc.cats)
         return {"configured": True, "tag": sc.title, "total": lib.total, "left": len(lib.photos),
+                "still_tagged": len(categories.still_tagged(s, db, owner, sc, lib)),
                 "photos": [(a, t[:10]) for a, t in lib.photos]}
 
 
@@ -154,7 +158,7 @@ def picked(body: Picked, ctx: Ctx = Depends(get_ctx)) -> dict:
         if len(photos) < len(want):
             raise HTTPException(409, "Some of these photos are already sorted. Reload the page.")
         units, _ = categories.next_units(db, sc.cats, lib, photos, 1, False, as_one=True)
-        return _batch(ctx, sc, lib, units, None)
+        return _batch(ctx, sc, lib, units, 0, None)
 
 
 @router.get("/left")
@@ -193,9 +197,27 @@ def save(body: Save, ctx: Ctx = Depends(get_ctx)) -> dict:
                 if sc is None:
                     raise SortError("Sorting isn't set up")
                 lib = categories.library(s, db, owner, sc.photos, sc.cats)
+                # Photos listed because of a child tag don't have the tag itself.
+                carrying = {a for _, a in db.tag_links(owner, [sc.untag])} if sc.untag else set()
             return categories.save(s, ctx.writer, sc.tags, sc.cats, lib, body.asset_ids,
                                    {c: _list(v) for c, v in body.choices.items()},
-                                   {c: _list(v) for c, v in body.new_tags.items()})
+                                   {c: _list(v) for c, v in body.new_tags.items()}, sc.untag, carrying)
+    except (SortError, SafetyError) as e:
+        raise HTTPException(409, str(e))
+
+
+@router.post("/untag")
+def untag(ctx: Ctx = Depends(get_ctx)) -> dict:
+    """Take the sorted tag off every photo that is done but still has it."""
+    try:
+        with ctx.sessions.begin() as s:
+            with ctx.provider.db() as db:
+                owner = ctx.tag_owner(s)
+                sc = categories.scope(s, db, owner)
+                if sc is None or not sc.untag:
+                    raise SortError("Removing the tag is off in Settings → Sorting")
+                photos = categories.still_tagged(s, db, owner, sc, categories.library(s, db, owner, sc.photos, sc.cats))
+            return categories.untag_leftovers(s, ctx.writer, sc, photos)
     except (SortError, SafetyError) as e:
         raise HTTPException(409, str(e))
 

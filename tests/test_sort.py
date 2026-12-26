@@ -106,8 +106,8 @@ def sc(pg, sw, tmp_path):
         yield c
 
 
-def configure(c, sw, cats=("Place", "Subject"), tag="Inbox") -> None:
-    r = c.put("/api/sort/setup", json={"tag_id": sw.tags[tag], "category_ids": [sw.tags[x] for x in cats]})
+def configure(c, sw, cats=("Place", "Subject"), tag="Inbox", untag=False) -> None:
+    r = c.put("/api/sort/setup", json={"tag_id": sw.tags[tag], "category_ids": [sw.tags[x] for x in cats], "untag": untag})
     assert r.status_code == 200, r.text
 
 
@@ -211,7 +211,7 @@ def test_discarded_choice_is_asked_again(sc, sw):
     assert not ans[sw.tags["Place"]]["tagged"] and ans[sw.tags["Subject"]]["none"]
 
 
-def test_live_adds_tags_and_never_removes_the_sorted_one(sc, sw, pg):
+def test_live_keeps_the_sorted_tag_when_told_to(sc, sw, pg):
     sc.put("/api/settings", json={"dry_run": False})
     configure(sc, sw)
     it = sc.get("/api/sort").json()["items"][0]
@@ -233,7 +233,7 @@ def test_live_adds_tags_and_never_removes_the_sorted_one(sc, sw, pg):
 
 def test_several_tags_where_allowed(sc, sw):
     place, subject, dog, car = (sw.tags[t] for t in ("Place", "Subject", "Subject/Dog", "Subject/Car"))
-    body = {"tag_id": sw.tags["Inbox"], "category_ids": [place, subject]}
+    body = {"tag_id": sw.tags["Inbox"], "category_ids": [place, subject], "untag": False}
     # Only categories of the setup are kept.
     r = sc.put("/api/sort/setup", json={**body, "multi_ids": [subject, sw.tags["Outer/Inner"]]}).json()
     assert r["multi_ids"] == [subject]
@@ -267,6 +267,65 @@ def test_failed_write_is_asked_again(sc, sw):
     r = sc.post("/api/sort/save", json={"asset_ids": [aid(it)], "choices": choose(it, sw.truth[aid(it)])}).json()
     assert "Locked" in r["failed"][0]["error"]
     assert sc.get("/api/sort").json()["left"] == 60
+
+
+def test_sorted_tag_is_removed_last_and_undone(sc, sw):
+    sc.put("/api/settings", json={"dry_run": False})
+    configure(sc, sw, untag=True)
+    inbox = sw.tags["Inbox"]
+    it = sc.get("/api/sort").json()["items"][0]
+    a, truth = aid(it), sw.truth[aid(it)]
+    sc.mock.tag_assets[inbox] = {a}
+    r = sc.post("/api/sort/save", json={"asset_ids": [a], "choices": choose(it, truth)}).json()
+    assert r["applied"] == 3 and r["untag_error"] is None
+    assert [m for m, _, _ in sc.mock.writes] == ["PUT", "PUT", "DELETE"] and inbox in sc.mock.writes[2][1]
+    sc.post("/api/sort/undo", json={"action_id": r["action_id"]})
+    assert sc.mock.tag_assets[inbox] == {a} and not any(sc.mock.tag_assets[t] for t in truth)
+
+    # "None" everywhere is an answer too. A refused tag isn't: the sorted tag stays.
+    r = sc.post("/api/sort/save", json={"asset_ids": [a], "choices": choose(it, (None, None))}).json()
+    assert sc.mock.tag_assets[inbox] == set()
+    sc.post("/api/sort/undo", json={"action_id": r["action_id"]})
+    del sc.mock.tags[truth[1]]
+    r = sc.post("/api/sort/save", json={"asset_ids": [a], "choices": choose(it, truth)}).json()
+    assert len(r["failed"]) == 1 and sc.mock.tag_assets[inbox] == {a}
+
+
+def test_queued_removal_waits_for_every_tag(sc, sw):
+    configure(sc, sw, untag=True)
+    inbox = sw.tags["Inbox"]
+    items = sc.get("/api/sort", params={"limit": 100}).json()["items"]
+    # One photo gets a first tag that will fail, one a second tag that will; one is fine.
+    beach, moon = sw.tags["Place/Beach"], sw.tags["Place/Moon"]
+    dog, car = sw.tags["Subject/Dog"], sw.tags["Subject/Car"]
+    ids = [aid(i) for i in items[:3]]
+    for a, picks in zip(ids, ((moon, dog), (beach, car), (beach, dog))):
+        r = sc.post("/api/sort/save", json={"asset_ids": [a], "choices": choose(items[0], picks)}).json()
+        assert r["queued"] == 3
+    sc.mock.tag_assets[inbox] = set(ids)
+    del sc.mock.tags[moon], sc.mock.tags[car]
+    r = sc.put("/api/settings", json={"dry_run": False, "queued_writes": "apply"}).json()
+    assert r["applied"] == {"applied": 5, "failed": 4}
+    assert sc.mock.tag_assets[inbox] == set(ids[:2])
+
+
+def test_tag_left_on_photos_sorted_before(sc, sw):
+    configure(sc, sw, cats=("Place",))  # removal off
+    ids = [a for a, _ in sc.get("/api/sort/all").json()["photos"][:2]]
+    sc.post("/api/sort/save", json={"asset_ids": ids, "choices": {sw.tags["Place"]: None}})
+    assert sc.get("/api/sort").json()["still_tagged"] == 0 and sc.post("/api/sort/untag").status_code == 409
+    configure(sc, sw, cats=("Place",), untag=True)
+    assert sc.get("/api/sort").json()["still_tagged"] == sc.get("/api/sort/all").json()["still_tagged"] == 2
+    r = sc.post("/api/sort/untag").json()
+    assert r["removed"] == 2 and sc.get("/api/sort").json()["still_tagged"] == 0
+    q = sc.get("/api/pending-writes").json()["items"]
+    assert {(w["kind"], w["immich_tag_id"], w["asset_id"]) for w in q} == {("tag_remove", sw.tags["Inbox"], a) for a in ids}
+    sc.post("/api/sort/undo", json={"action_id": r["action_id"]})
+    assert sc.get("/api/sort").json()["still_tagged"] == 2
+    # Going through one category's gaps never touches the tag.
+    sc.post("/api/sort/save", json={"asset_ids": [sc.get("/api/sort/all").json()["photos"][0][0]],
+                                    "choices": {sw.tags["Subject"]: None}, "category": sw.tags["Subject"]})
+    assert sc.get("/api/pending-writes").json()["total"] == 0
 
 
 def test_grid_and_picked_photos(sc, sw):

@@ -4,7 +4,7 @@
   import { toast } from '$lib/stores.svelte';
 
   type T = { id: string; name: string; photo_count: number; options: { id: string; name: string }[] };
-  type Setup = { tag_id: string | null; category_ids: string[]; multi_ids: string[]; group: boolean; tags: T[] };
+  type Setup = { tag_id: string | null; category_ids: string[]; multi_ids: string[]; group: boolean; untag: boolean; tags: T[] };
 
   let st = $state<Setup | null>(null);
   let err = $state('');
@@ -12,6 +12,7 @@
   let cats = $state<string[]>([]);
   let multi = $state<string[]>([]); // categories that take several tags
   let group = $state(true);
+  let untag = $state(true);
   let q = $state('');
   let busy = $state(false);
   let open = $state(false);
@@ -22,7 +23,7 @@
     .map((t) => ({ ...t, options: t.options.filter((o) => o.id !== tagId) }))
     .filter((t) => (t.options.length && t.id !== tagId) || cats.includes(t.id)));
   const shown = $derived(parents.filter((t) => t.name.toLowerCase().includes(q.trim().toLowerCase())));
-  const changed = $derived(!!st && ((st.tag_id ?? '') !== tagId || st.category_ids.join() !== cats.join() || st.group !== group
+  const changed = $derived(!!st && ((st.tag_id ?? '') !== tagId || st.category_ids.join() !== cats.join() || st.group !== group || st.untag !== untag
     || cats.some((c) => st?.multi_ids.includes(c) !== multi.includes(c))));
 
   function use(s: Setup) {
@@ -31,12 +32,13 @@
     cats = [...s.category_ids];
     multi = [...s.multi_ids];
     group = s.group;
+    untag = s.untag;
   }
 
   async function save() {
     busy = true;
     try {
-      use(await api.put<Setup>('/api/sort/setup', { tag_id: tagId || null, category_ids: cats, multi_ids: multi.filter((c) => cats.includes(c)), group }));
+      use(await api.put<Setup>('/api/sort/setup', { tag_id: tagId || null, category_ids: cats, multi_ids: multi.filter((c) => cats.includes(c)), group, untag }));
       toast('Saved');
     } catch (e: any) {
       toast(e.message, 'error');
@@ -86,7 +88,8 @@
         {#each st.tags.filter((t) => !cats.includes(t.id)) as t (t.id)}<option value={t.id}>{t.name} ({t.photo_count})</option>{/each}
       </select>
     </label>
-    <p class="muted small">Its child tags count too. This tag is never removed from a photo; the app remembers which are done.</p>
+    <label class="cat"><input type="checkbox" bind:checked={untag} disabled={busy} aria-label="Remove this tag once a photo is sorted" />
+      <span>Remove this tag once a photo is sorted<br /><span class="muted small">Only after all its new tags are in Immich. Undo puts it back. Photos with its child tags are sorted too, but keep those.</span></span></label>
 
     <h3>Categories, in the order you're asked</h3>
     {#if cats.length}
