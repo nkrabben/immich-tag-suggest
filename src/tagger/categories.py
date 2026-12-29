@@ -238,6 +238,7 @@ def library(s: Session, db: ImmichDB, owner: str, photos: dict[str, str], cats: 
     Immich says which tags a photo has. The app's own answers add only what
     Immich can't know: "none fits". Tags still queued by dry run count as well.
     A tag you later remove in Immich, or a write that failed, is therefore asked again."""
+    links: set[tuple[str, str]] = set()
     tagged: dict[str, dict[str, set[str]]] = {c.id: {} for c in cats}
     none: dict[str, set[str]] = {c.id: set() for c in cats}
     deeper: dict[str, set[str]] = {c.id: set() for c in cats}
@@ -254,14 +255,16 @@ def library(s: Session, db: ImmichDB, owner: str, photos: dict[str, str], cats: 
             deeper[c].add(asset)
 
     # Queued new tags have no Immich id to look up yet.
-    for tag, asset in db.tag_links(owner, [t for t in cat_of.keys() | above.keys() if not split_new_tag(t)]):
+    links.update(db.tag_links(owner, [t for t in cat_of.keys() | above.keys() if not split_new_tag(t)]))
+    # In queue order: a tag can be added, taken off and added again before anything is sent.
+    for kind, tag, asset in s.execute(select(PendingWrite.kind, PendingWrite.immich_tag_id, PendingWrite.asset_id).where(
+            PendingWrite.status == "queued").order_by(PendingWrite.id)):
+        (links.add if kind == "tag_add" else links.discard)((tag, asset))
+    for tag, asset in links:
         has(tag, asset)
     for cat, asset in s.execute(select(SortAnswer.category_id, SortAnswer.asset_id).where(
             SortAnswer.category_id.in_(list(tagged)), SortAnswer.immich_tag_id.is_(None))):
         none[cat].add(asset)
-    for tag, asset in s.execute(select(PendingWrite.immich_tag_id, PendingWrite.asset_id).where(
-            PendingWrite.status == "queued", PendingWrite.kind == "tag_add")):
-        has(tag, asset)
 
     lib = Library([], len(photos), tagged, none, deeper)
     lib.photos = sorted(((a, t) for a, t in photos.items() if not all(lib.answered(c.id, a) for c in cats)),
@@ -527,14 +530,21 @@ def settle(s: Session, db: ImmichDB, writer: Writer, owner: str, cat: Category, 
 
 def save(s: Session, writer: Writer, tags: dict[str, ImmichTag], cats: list[Category], lib: Library,
          assets: list[str], choices: dict[str, list[str]], new: dict[str, list[str]],
-         untag: str | None = None, carrying: set[str] = frozenset()) -> dict:
+         untag: str | None = None, carrying: set[str] = frozenset(),
+         edit: dict[str, list[str]] | None = None, listed: set[str] = frozenset()) -> dict:
     """Record the answers for one photo or group, and add the chosen tags. Then
     take the tag `untag` off those of them carrying it. choices: category -> tags, empty = none fits; new: category ->
-    names of tags to create there."""
-    left = {a for a, _ in lib.photos}
-    if not assets or any(a not in left for a in assets):
+    names of tags to create there.
+
+    A category that already has an answer keeps it, unless it is in edit:
+    category -> the tags the user saw there. The choice then replaces those; a
+    tag they never saw stays. listed: every photo Sort covers, done or not."""
+    edit = edit or {}
+    # After a change Immich refused, a photo can have every answer and still be tried again.
+    allowed = {a for a, _ in lib.photos} | (listed if edit else set())
+    if not assets or any(a not in allowed for a in assets):
         raise SortError("Already sorted, or no longer in this list. Reload the page.")
-    todo = {a: [c for c in cats if not lib.answered(c.id, a)] for a in assets}
+    todo = {a: [c for c in cats if c.id in edit or not lib.answered(c.id, a)] for a in assets}
     asked = [c for c in cats if any(c in cs for cs in todo.values())]
     chosen: dict[str, list[str]] = {}
     for c in asked:
@@ -559,31 +569,45 @@ def save(s: Session, writer: Writer, tags: dict[str, ImmichTag], cats: list[Cate
     s.add(action)
     s.flush()
     writes: list[PendingWrite] = []
+    nones: list[dict] = []  # "none fits" answers replaced here, for undo
     for c in asked:
-        mine = [a for a in assets if c in todo[a]]
+        want = chosen[c.id]
+        have = {a: lib.tagged[c.id].get(a, set()) for a in assets if c in todo[a]}
+        off = {a: (h & set(edit.get(c.id, ()))) - set(want) for a, h in have.items()}
+        # Leave alone what is already as chosen.
+        mine = [a for a, h in have.items() if off[a] or set(want) - h or (not h and a not in lib.none[c.id])]
         first: dict[str, PendingWrite] = {}
-        for tag in chosen[c.id]:
-            ws = writer.request(s, "tag_add", tag, mine)
+        last: dict[str, int] = {}  # each added tag points to the one before, so a removal waits for all
+        for tag in want:
+            ws = writer.request(s, "tag_add", tag, [a for a in mine if tag not in have[a]], decision_ref=dict(last))
             writes += ws
-            first = first or {w.asset_id: w for w in ws}
+            for w in ws:
+                first.setdefault(w.asset_id, w)
+                last[w.asset_id] = w.id
+        for tag in sorted(set().union(*off.values())):
+            writes += writer.request(s, "tag_remove", tag, [a for a in mine if tag in off[a]],
+                                     decision_ref=dict(last), allow_real_remove=True)
         old = {a.asset_id: a for a in s.scalars(
             select(SortAnswer).where(SortAnswer.asset_id.in_(mine), SortAnswer.category_id == c.id))}
         for asset in mine:
-            a = old.get(asset) or SortAnswer(asset_id=asset, category_id=c.id)
-            a.immich_tag_id = chosen[c.id][0] if chosen[c.id] else None
-            a.write_id = first[asset].id if first else None
+            a = old.get(asset)
+            if a and a.immich_tag_id is None:
+                nones.append({"none": c.id, "asset_id": asset, "action_id": a.action_id})
+            a = a or SortAnswer(asset_id=asset, category_id=c.id)
+            a.immich_tag_id = want[0] if want else None
+            a.write_id = first[asset].id if asset in first else None
             a.action_id, a.created_at = action.id, utcnow()
             s.add(a)
     failed = [w for w in writes if w.status == "failed"]
     # Every category is answered now, except where Immich refused a tag.
     done = carrying - {w.asset_id for w in failed}
-    off = untag_done(s, writer, untag, [a for a in assets if a in done], cats) if untag else []
-    writes += off
-    log_writes(action, writes)
+    freed = untag_done(s, writer, untag, [a for a in assets if a in done], cats) if untag else []
+    writes += freed
+    log_writes(action, writes, tuple(nones))
     return {"action_id": action.id, "created": created,
             "queued": sum(w.status == "queued" for w in writes), "applied": sum(w.status == "applied" for w in writes),
             "failed": [{"asset_id": w.asset_id, "tag_id": w.immich_tag_id, "error": w.error_text} for w in failed],
-            "untag_error": next((w.error_text for w in off if w.status == "failed"), None)}
+            "untag_error": next((w.error_text for w in freed if w.status == "failed"), None)}
 
 
 def still_tagged(s: Session, db: ImmichDB, owner: str, sc: Scope, lib: Library) -> list[str]:
@@ -626,7 +650,7 @@ def untag_leftovers(s: Session, writer: Writer, sc: Scope, assets: list[str]) ->
             "error": bad[0].error_text if bad else None}
 
 
-def log_writes(action: ActionLog, writes: list[PendingWrite]) -> None:
-    """What undo needs to take the action back."""
+def log_writes(action: ActionLog, writes: list[PendingWrite], nones: tuple[dict, ...] = ()) -> None:
+    """What undo needs to take the action back. nones: "none fits" answers it replaced."""
     action.writes_performed = [{"pending_write_id": w.id, "kind": w.kind, "immich_tag_id": w.immich_tag_id,
-                                "asset_id": w.asset_id} for w in writes]
+                                "asset_id": w.asset_id} for w in writes] + list(nones)

@@ -206,6 +206,41 @@ def test_several_tags(server, page, world):  # noqa: F811
     assert sorted(t.split()[0] for t in on(subject)) == ["Bird", "Car", "Dog"]
 
 
+def test_change_a_tag_already_set(server, page, world, pg):  # noqa: F811
+    page.set_viewport_size({"width": 390, "height": 844})
+    http = server["http"]
+    cats = [world.tags[c] for c in ("Place", "Subject")]
+    http.put("/api/sort/setup", json={"tag_id": world.tags["Inbox"], "category_ids": cats, "untag": False})
+    a = http.get("/api/sort").json()["items"][0]["photos"][0]["asset_id"]
+    with pg.connect("world_sort_ui") as c:
+        c.execute("INSERT INTO tag_asset VALUES (%s, %s)", (a, world.tags["Place/Beach"]))
+    page.goto(f"{server['base']}/sort")
+    place, subject = (page.get_by_role("region", name=c) for c in ("Place", "Subject"))
+    place.get_by_text("already set").wait_for()
+    on = lambda: place.locator("button[aria-pressed=true]").all_inner_texts()  # noqa: E731
+    place.get_by_role("button", name="Change Place").click()
+    assert on() == ["Beach"] and place.get_by_text("Save removes").count() == 0
+    place.get_by_role("button", name="None", exact=True).click()
+    place.get_by_text("Save removes Beach.").wait_for()
+    if SHOTS:
+        page.screenshot(path=str(SHOTS / "sort-change.png"), full_page=True)
+    place.get_by_role("button", name="Keep Place as it was").click()
+    place.get_by_text("already set").wait_for()
+    place.get_by_role("button", name="Change Place").click()
+    more = place.get_by_role("button", name=MORE)
+    more.click()
+    place.get_by_role("button", name="City").click()
+    subject.get_by_role("button", name="None", exact=True).click()
+    page.get_by_role("button", name="Save & next").click()
+    page.wait_for_function("document.querySelector('[data-testid=left]').textContent.includes('59 of 60')")
+    q = {(w["kind"], w["immich_tag_id"]) for w in http.get("/api/pending-writes").json()["items"]}
+    assert q == {("tag_add", world.tags["Place/City"]), ("tag_remove", world.tags["Place/Beach"])}
+    # Undo comes back to the change as it was, still to be saved.
+    page.get_by_role("button", name="Undo").click()
+    place.get_by_text("Save removes Beach.").wait_for()
+    assert on() == ["City"] and page.evaluate("document.documentElement.scrollWidth") <= 390
+
+
 def test_refused_photo_stays_with_the_reason(server, page, world):  # noqa: F811
     page.set_viewport_size({"width": 390, "height": 844})
     http = server["http"]

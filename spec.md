@@ -440,8 +440,9 @@ Safety:
 - Never write SQL against Immich (enforced by the read-only role)
 - Never remove a real (non-/suggested) tag from a photo, except when the
   user undoes their own accept within the undo window, or taps "Change to"
-  on that photo in Review → Mistakes, or finishes sorting it (the sorted tag
-  only, and only once every new tag was added; can be turned off)
+  on that photo in Review → Mistakes, or changes a tag already set in Sort, or
+  finishes sorting it (the sorted tag only, and only once every new tag was
+  added; can be turned off)
 - Never write to, or create tags for, any user other than the tag owner
 - Never write to Immich's media folder (mounted read-only)
 - Never read, score, or display hidden or trashed assets, or photos of
@@ -613,7 +614,13 @@ fixture embeddings), Playwright smoke test for Review.
   fits", and the button says how many (user's request, 2026-12-25).
 - Grid of everything still to sort (user's request, 2026-12-25): GET
   /api/sort/all lists ids and days, POST /api/sort/picked returns the chosen
-  photos (max 200) as one item. A photo's existing answers are never changed.
+  photos (max 200) as one item.
+- Existing answers stay unless the user taps "Change" (user's request,
+  2026-12-28). Save then sends `edit`: category -> the tags shown there. Only
+  those can be removed, so a tag added in Immich meanwhile stays. A removal waits
+  for the photo's new tags in that category; tags already right aren't written.
+  Queued tag_removes count as done when reading a photo's tags. Undo also
+  restores a replaced "none fits".
 - Categories in multi_ids take several tags per photo (user's request,
   2026-12-25); at most one is preselected. One tag is still enough to count as
   answered. The API refuses several tags for any other category.

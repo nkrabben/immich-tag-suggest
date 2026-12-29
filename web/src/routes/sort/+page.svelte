@@ -40,13 +40,14 @@
   let saving = $state(false);
   let refused = $state(''); // why Immich didn't take the tags of the photo on screen
   let choice = $state<Record<string, Choice>>({}); // by category; missing = not picked, saved as None
+  let editing = $state<string[]>([]); // categories already set that are being changed; there, not picked = kept
   let out = $state(new Set<string>()); // shots taken out of the group
   let shown = $state(0); // which shot of the group is on screen
   let more = $state<string | null>(null); // category whose full list is open
   let pinned = $state<string[]>([]); // its tags picked when it opened: listed first, so nothing moves while picking
   let q = $state('');
   let before: Record<string, Record<string, Choice>> = {}; // by parent: the choices its "None" replaced
-  let last = $state<{ action: number; unit: Unit | null; choice: Record<string, Choice>; out: Set<string>; rest: number } | null>(null);
+  let last = $state<{ action: number; unit: Unit | null; choice: Record<string, Choice>; editing: string[]; out: Set<string>; rest: number } | null>(null);
   let undoTimer: ReturnType<typeof setTimeout>;
 
   const cur = $derived(items[0]);
@@ -77,11 +78,12 @@
   const same = (p: Pick, t: Pick) => typeof p === 'object' && typeof t === 'object' ? p.create === t.create : p === t;
   const isOn = (c: string, t: Pick) => (choice[c] ?? []).some((p) => same(p, t));
 
-  function show(kept?: Record<string, Choice>, keptOut?: Set<string>) {
+  function show(kept?: Record<string, Choice>, keptEditing?: string[], keptOut?: Set<string>) {
     more = null;
     q = '';
     refused = '';
     before = {};
+    editing = keptEditing ?? [];
     out = keptOut ?? new Set();
     shown = 0;
     choice = kept ?? Object.fromEntries(Object.entries(items[0]?.answers ?? {}).filter(([, a]) => a.pick && !done(a)).map(([c, a]) => [c, [a.pick!]]));
@@ -162,13 +164,16 @@
     const keptOut = out;
     const saved = within;
     const kept = { ...choice };
+    const keptEditing = editing;
     try {
-      const [choices, new_tags]: [Record<string, string[]>, Record<string, string[]>] = [{}, {}];
-      for (const c of todo) {
+      const [choices, new_tags, edit]: Record<string, string[]>[] = [{}, {}, {}];
+      const changed = info!.categories.filter((c) => editing.includes(c.id) && choice[c.id] !== undefined);
+      for (const c of changed) edit[c.id] = unit.answers[c.id].tagged;
+      for (const c of [...todo, ...changed]) {
         choices[c.id] = ids(c.id); // nothing picked = None
         if (creates(c.id).length) new_tags[c.id] = creates(c.id);
       }
-      const r = await api.post<any>('/api/sort/save', { asset_ids: saved.map((p) => p.asset_id), choices, new_tags, category: gap });
+      const r = await api.post<any>('/api/sort/save', { asset_ids: saved.map((p) => p.asset_id), choices, new_tags, edit, category: gap });
       for (const n of r.created) {
         info?.categories.find((c) => c.id === n.category_id)?.options.push({ id: n.id, name: n.name, photo_count: 0 });
         kept[n.category_id] = (kept[n.category_id] ?? []).map((p) => (same(p, { create: n.name }) ? n.id : p));
@@ -179,14 +184,14 @@
       const rest = unit.photos.filter((p) => keptOut.has(p.asset_id)).map((p) => ({ photos: [p], answers: p.answers, analysed: unit.analysed }));
       if (!grid) items.splice(1, 0, ...rest); // in the grid they just stay there
       gridEl?.remove(saved.map((p) => p.asset_id).filter((id) => !failed.has(id)));
-      last = { action: r.action_id, unit, choice: kept, out: keptOut, rest: saved.length - failed.size };
+      last = { action: r.action_id, unit, choice: kept, editing: keptEditing, out: keptOut, rest: saved.length - failed.size };
       clearTimeout(undoTimer);
       undoTimer = setTimeout(() => (last = null), 29000); // the server allows 30 s
       if (r.untag_error) toast(`Saved, but Immich kept ${info?.tag} on it: ${r.untag_error}`, 'error');
       if (failed.size) {
         // Stay on what wasn't saved: moving on would look like it worked.
         items = [{ ...unit, photos: unit.photos.filter((p) => failed.has(p.asset_id)) }, ...items.slice(1)];
-        show(kept);
+        show(kept, keptEditing);
         refused = r.failed[0].error;
       } else advance();
       refreshStatus();
@@ -218,7 +223,7 @@
       items = [l.unit, ...(grid ? [] : items.filter((i) => !i.photos.some((p) => ids.has(p.asset_id))))];
       gridEl?.reload();
       left += l.rest;
-      show(l.choice, l.out);
+      show(l.choice, l.editing, l.out);
       refreshStatus();
     } catch (e: any) {
       toast(e.message, 'error');
@@ -235,7 +240,7 @@
       const r = await api.post<any>('/api/sort/untag');
       if (r.error) toast(`Immich kept it on ${r.failed} photo(s): ${r.error}`, 'error');
       info.still_tagged = r.failed;
-      last = { action: r.action_id, unit: null, choice: {}, out: new Set(), rest: 0 };
+      last = { action: r.action_id, unit: null, choice: {}, editing: [], out: new Set(), rest: 0 };
       clearTimeout(undoTimer);
       undoTimer = setTimeout(() => (last = null), 29000);
       refreshStatus();
@@ -268,12 +273,33 @@
       const had = choice[c.id] ?? [];
       const now = isOn(c.id, t) ? had.filter((p) => !same(p, t)) : [...had, t];
       if (now.length) choice[c.id] = now;
+      else if (editing.includes(c.id)) choice[c.id] = null; // taking the last one off means None, not "keep"
       else delete choice[c.id];
       return;
     }
     choice[c.id] = t ? [t] : null;
     more = null;
   }
+
+  // Start from what is set, unless that can't be one choice: photos that differ,
+  // or several tags where only one may be picked.
+  function change(c: Category) {
+    const tagged = cur.answers[c.id].tagged;
+    const alike = cur.photos.every((p) => p.answers[c.id].tagged.join() === tagged.join()); // both sorted
+    if (alike && (c.multi || tagged.length < 2)) choice[c.id] = tagged.length ? [...tagged] : null;
+    editing = [...editing, c.id];
+  }
+
+  function keep(c: string) {
+    editing = editing.filter((x) => x !== c);
+    delete choice[c];
+    if (more === c) more = null;
+  }
+
+  const nameOf = (c: Category, t: string) => c.options.find((o) => o.id === t)?.name;
+  // Tags already set that saving will take off.
+  const going = (c: Category, a: Answer) =>
+    choice[c.id] === undefined ? [] : a.tagged.filter((t) => !isOn(c.id, t)).map((t) => nameOf(c, t));
 
   function toggleList(c: string) {
     more = more === c ? null : c;
@@ -307,6 +333,7 @@
   function chips(c: Category, a: Answer): Option[] {
     const first = [...a.top];
     if (!first.length) first.push(...[...c.options].sort((x, y) => y.photo_count - x.photo_count).slice(0, 4).map((o) => o.id));
+    first.push(...a.tagged.filter((i) => !first.includes(i))); // when changing it, what is set stays in view
     first.push(...(more === c.id ? pinned : ids(c.id)).filter((i) => !first.includes(i)));
     return first.map((i) => c.options.find((o) => o.id === i)).filter((o) => !!o);
   }
@@ -398,6 +425,7 @@
       {/if}
       {#each info.categories as c (c.id)}
         {const a = $derived(cur.answers[c.id])}
+        {const edit = $derived(editing.includes(c.id))}
         {#each parents.filter((p) => p.first === c.id) as p (p.name)}
           <div class="parent">
             <span>{p.name} <span class="muted note">{p.cats.length} categories</span></span>
@@ -407,17 +435,19 @@
         {/each}
         <section aria-label={c.name}>
           <h2>{c.name}
-            {#if done(a)}<span class="muted note">already set</span>
+            {#if edit}<span class="note ask">changing</span>
+            {:else if done(a)}<span class="muted note">already set</span>
             {:else if choice[c.id] === undefined}<span class="note ask">None unless you pick</span>
             {:else if a.pick && choice[c.id]?.length === 1 && isOn(c.id, a.pick)}<span class="muted note">recommended</span>{/if}
-            {#if c.multi && !done(a)}<span class="muted note">pick any number</span>{/if}
+            {#if c.multi && (edit || !done(a))}<span class="muted note">pick any number</span>{/if}
           </h2>
           {#if !done(a) && within.some((p) => done(p.answers[c.id]))}
             <p class="muted small keep">{within.filter((p) => done(p.answers[c.id])).length} of these already have an answer here, and keep it.</p>
           {/if}
-          {#if done(a)}
+          {#if done(a) && !edit}
             <div class="chips">
-              {#each a.tagged as t}<span class="chip fixed">{c.options.find((o) => o.id === t)?.name}</span>{:else}<span class="chip fixed">None</span>{/each}
+              {#each a.tagged as t}<span class="chip fixed">{nameOf(c, t)}</span>{:else}<span class="chip fixed">None</span>{/each}
+              <button class="chip text" aria-label="Change {c.name}" onclick={() => change(c)}>Change</button>
             </div>
           {:else}
             {const first = $derived(chips(c, a))}
@@ -438,7 +468,13 @@
                 {/if}
               {/if}
               <button class="chip text" aria-expanded={open} onclick={() => toggleList(c.id)}>{open ? 'Show fewer' : rest.length ? `${rest.length} more…` : 'New tag…'}</button>
+              {#if edit}<button class="chip text" aria-label="Keep {c.name} as it was" onclick={() => keep(c.id)}>Cancel</button>{/if}
             </div>
+            {#if edit && choice[c.id] === undefined}
+              <p class="muted small going">Set now: {a.tagged.map((t) => nameOf(c, t)).join(', ')}. Your pick replaces {a.tagged.length > 1 ? 'them' : 'it'}; without one, nothing changes.</p>
+            {:else if edit && going(c, a).length}
+              <p class="small going ask">Save removes {going(c, a).join(', ')}.</p>
+            {/if}
           {/if}
         </section>
       {/each}
@@ -459,6 +495,7 @@
   .top h1 { margin: 0; }
   .still { justify-content: space-between; margin-bottom: .75rem; padding: .4rem .4rem .4rem .8rem; background: var(--panel); border-radius: 12px; }
   .view { margin-bottom: .75rem; }
+  .going { margin: .4rem 0 0; }
   .keep { margin: 0 0 .4rem; }
   .empty { text-align: center; padding: 2rem; }
   .err { color: var(--bad); }

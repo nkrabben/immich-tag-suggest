@@ -9,9 +9,10 @@ Safety rules enforced here, not left to callers:
 - writes only ever touch the tag owner's assets (owner checked against
   Immich's DB at write time, not just trusted from our own rows)
 - a real (non-/suggested) tag is only removed when allow_real_remove=True.
-  Three callers pass it: undo, for a tag the app itself added; "Change to" in
+  These pass it: undo, for a tag the app itself added; "Change to" in
   Review → Mistakes, for the one photo and tag the user tapped; and Sort, for
-  the tag being sorted, on photos that are done
+  the tag being sorted, on photos that are done, and for a tag that was already
+  set and that the user changed there
 - a removal that depends on added tags (decision_ref) is sent only once all of
   them were added, so a failure never leaves the photo with less than it had
 """

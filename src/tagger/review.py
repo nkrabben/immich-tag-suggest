@@ -88,6 +88,9 @@ def undo(s: Session, writer: Writer, action_id: int | None = None) -> dict:
     reverted = 0
     # Last first: a changed tag is put back before its replacement goes.
     for w in reversed(action.writes_performed):
+        if "none" in w:  # Sort: the "none fits" answer this action replaced
+            s.add(SortAnswer(asset_id=w["asset_id"], category_id=w["none"], action_id=w["action_id"]))
+            continue
         pw = s.get(PendingWrite, w["pending_write_id"])
         if pw is None:
             continue

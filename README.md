@@ -176,8 +176,13 @@ the categories in Settings → Sorting.
   on photos it hadn't seen, it was right about 85% of the time. A tag needs 3
   photos to be recommended; any tag can be picked.
 - **All photos** shows everything still to sort as a grid, by day. Pick one,
-  several (up to 200) or a whole day, and tag them in one go. Photos that already
-  have a tag in a category keep it. Double-tap views one large.
+  several (up to 200) or a whole day, and tag them in one go. If only some of
+  them have a tag in a category, those keep it. Double-tap views one large.
+- **Changing a tag that's already set:** tap "Change" next to it to swap it, take
+  it off with "None", or add more where "Several tags" is on. Nothing changes
+  until you save, and the page says which tag Save removes. The old tag goes only
+  after Immich has taken the new one, and Undo puts it back. Finished photos
+  aren't listed, so change those in Immich.
 - **If Immich refuses a tag,** the photo stays on screen with the reason, and
   the failure is listed in Settings → Safety. A "missing permission" error on
   every photo means the API key lacks `tag.asset`.

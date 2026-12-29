@@ -180,6 +180,7 @@ class Save(BaseModel):
     asset_ids: list[str] = Field(min_length=1, max_length=categories.PICK_MAX)
     choices: dict[str, list[str] | str | None] = {}  # category -> tag(s); null or [] = none fits
     new_tags: dict[str, list[str] | str] = {}  # category -> name(s) of tags to create there
+    edit: dict[str, list[str]] = {}  # answered categories to change -> the tags shown there
     category: str | None = None  # set when going through one category's gaps
 
 
@@ -201,7 +202,8 @@ def save(body: Save, ctx: Ctx = Depends(get_ctx)) -> dict:
                 carrying = {a for _, a in db.tag_links(owner, [sc.untag])} if sc.untag else set()
             return categories.save(s, ctx.writer, sc.tags, sc.cats, lib, body.asset_ids,
                                    {c: _list(v) for c, v in body.choices.items()},
-                                   {c: _list(v) for c, v in body.new_tags.items()}, sc.untag, carrying)
+                                   {c: _list(v) for c, v in body.new_tags.items()}, sc.untag, carrying,
+                                   body.edit, set(sc.photos))
     except (SortError, SafetyError) as e:
         raise HTTPException(409, str(e))
 

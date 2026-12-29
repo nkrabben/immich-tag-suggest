@@ -309,6 +309,93 @@ def test_queued_removal_waits_for_every_tag(sc, sw):
     assert sc.mock.tag_assets[inbox] == set(ids[:2])
 
 
+@pytest.fixture
+def half_done(sc, sw, pg):
+    """An Inbox photo with Beach set in Immich and no subject yet."""
+    a, beach = next(iter(sw.truth)), sw.tags["Place/Beach"]
+    sc.mock.tag_assets[beach] = {a}
+    with pg.connect("sortworld") as c:
+        c.execute("INSERT INTO tag_asset VALUES (%s, %s)", (a, beach))
+        yield a
+        c.execute('DELETE FROM tag_asset WHERE "assetsId" = %s', (a,))
+        c.execute("INSERT INTO tag_asset VALUES (%s, %s)", (a, sw.tags["Inbox"]))
+
+
+def answers(c, a) -> dict | None:
+    items = c.get("/api/sort", params={"limit": 100}).json()["items"]
+    return next((i["answers"] for i in items if aid(i) == a), None)
+
+
+def test_change_a_tag_already_set_live(sc, sw, half_done):
+    a = half_done
+    sc.put("/api/settings", json={"dry_run": False})
+    configure(sc, sw)
+    place, subject, beach, city, dog = (sw.tags[t] for t in ("Place", "Subject", "Place/Beach", "Place/City", "Subject/Dog"))
+    assert answers(sc, a)[place]["tagged"] == [beach]
+    save = lambda **b: sc.post("/api/sort/save", json={"asset_ids": [a], **b}).json()  # noqa: E731
+    undo = lambda r: sc.post("/api/sort/undo", json={"action_id": r["action_id"]}).raise_for_status()  # noqa: E731
+    has = lambda: {t for t, on in sc.mock.tag_assets.items() if a in on}  # noqa: E731
+    did = lambda: [(m, p.split("/")[3]) for m, p, _ in sc.mock.writes]  # noqa: E731
+
+    undo(save(choices={place: [city], subject: []}))  # without edit, the tag set stays
+    assert did() == []
+    r = save(choices={place: [city], subject: [dog]}, edit={place: [beach]})
+    assert r["applied"] == 3 and did() == [("PUT", city), ("DELETE", beach), ("PUT", dog)]
+    undo(r)
+    assert has() == {beach} and did()[3:] == [("DELETE", dog), ("PUT", beach), ("DELETE", city)]
+    r = save(choices={place: [], subject: []}, edit={place: [beach]})  # take it off
+    assert has() == set()
+    undo(r)
+    assert has() == {beach}
+    # Nothing to do, and a tag the page never showed isn't removed.
+    n = len(did())
+    undo(save(choices={place: [beach], subject: []}, edit={place: [beach]}))
+    assert len(did()) == n
+    undo(save(choices={place: [city], subject: []}, edit={place: []}))
+    assert ("DELETE", beach) not in did()[n:]
+
+    # Immich refuses the new tag: the old one stays, and the page can try again
+    # although the photo now has an answer everywhere.
+    gone = sc.mock.tags.pop(city)
+    r = save(choices={place: [city], subject: []}, edit={place: [beach]})
+    assert {f["asset_id"] for f in r["failed"]} == {a} and "kept" not in r["failed"][0]["error"] and has() == {beach}
+    assert answers(sc, a) is None
+    sc.mock.tags[city] = gone
+    assert not save(choices={place: [city], subject: []}, edit={place: [beach]})["failed"] and has() == {city}
+
+
+def test_change_a_tag_already_set_dry_run(sc, sw, half_done):
+    a = half_done
+    configure(sc, sw, cats=("Place",), tag="Inbox")
+    place, subject, beach, city = (sw.tags[t] for t in ("Place", "Subject", "Place/Beach", "Place/City"))
+    configure(sc, sw)
+    save = lambda **b: sc.post("/api/sort/save", json={"asset_ids": [a], **b}).json()  # noqa: E731
+    r = save(choices={place: [city], subject: []}, edit={place: [beach]})
+    assert r["queued"] == 2
+    # Seen with another category open, the queued swap already shows.
+    configure(sc, sw, cats=("Place", "Place/Abroad"))
+    assert answers(sc, a)[place]["tagged"] == [city]
+    # Swapped back, then sent in order: Beach ends up on it.
+    abroad = sw.tags["Place/Abroad"]
+    assert save(choices={place: [beach], abroad: []}, edit={place: [city]})["queued"] == 2
+    sc.put("/api/settings", json={"dry_run": False, "queued_writes": "apply"})
+    assert {t for t, on in sc.mock.tag_assets.items() if a in on} == {beach}
+
+
+def test_undo_restores_a_replaced_none(sc, sw):
+    configure(sc, sw, cats=("Place",))
+    a, place, abroad = next(iter(sw.truth)), sw.tags["Place"], sw.tags["Place/Abroad"]
+    save = lambda **b: sc.post("/api/sort/save", json={"asset_ids": [a], **b}).json()  # noqa: E731
+    save(choices={place: []})
+    configure(sc, sw, cats=("Place", "Place/Abroad"))
+    assert answers(sc, a)[place]["none"]
+    r = save(choices={place: [sw.tags["Place/Moon"]], abroad: []}, edit={place: []})
+    assert r["queued"] == 1 and answers(sc, a) is None
+    assert sc.post("/api/sort/undo", json={"action_id": r["action_id"]}).status_code == 200
+    now = answers(sc, a)
+    assert now[place]["none"] and not now[abroad]["none"]
+
+
 def test_tag_left_on_photos_sorted_before(sc, sw):
     configure(sc, sw, cats=("Place",))  # removal off
     ids = [a for a, _ in sc.get("/api/sort/all").json()["photos"][:2]]
