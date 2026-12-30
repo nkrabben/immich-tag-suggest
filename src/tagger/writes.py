@@ -13,7 +13,9 @@ Safety rules enforced here, not left to callers:
   Review → Mistakes, for the one photo and tag the user tapped; and Sort, for
   the tag being sorted, on photos that are done, and for a tag that was already
   set and that the user changed there; and Copy tags, for a tag shown as being
-  replaced on that photo
+  replaced on that photo; and moving a tag (tagmove.py), after the new one is on
+- tags themselves are only renamed or deleted for a move the user confirmed, and
+  never in dry run
 - a removal that depends on added tags (decision_ref) is sent only once all of
   them were added, so a failure never leaves the photo with less than it had
 """
@@ -97,6 +99,31 @@ class Writer:
             return new_tag(parent_id, name)
         self._check_owner_known(s)
         return self._find_or_create(parent_id, name)
+
+    # ---- tags themselves (tagmove.py). Not queued: dry run only previews these ----
+
+    def _live(self, s: Session) -> None:
+        self._check_owner_known(s)
+        if self.dry_run(s):
+            raise SafetyError("dry run is on")
+
+    def tag_colors(self) -> dict[str, str]:
+        return {t["id"]: t["color"] for t in self.api.list_tags() if t.get("color")}
+
+    def create_tag(self, s: Session, name: str, parent_id: str | None, color: str | None) -> str:
+        self._live(s)
+        return self.api.create_tag(name, parent_id, color)["id"]
+
+    def rename_tag(self, s: Session, tag_id: str, name: str, expect: str) -> None:
+        self._live(s)
+        got = self.api.rename_tag(tag_id, name).get("value")
+        if got != expect:
+            raise SafetyError(f"This version of Immich didn't rename the tag; it is still called {got}")
+
+    def delete_tag(self, s: Session, tag_id: str) -> None:
+        """The caller has checked that it is empty."""
+        self._live(s)
+        self.api.delete_tag(tag_id)
 
     def _find_or_create(self, parent_id: str, name: str) -> str:
         # Look first: it may have been made in Immich since, or by an earlier queued photo.

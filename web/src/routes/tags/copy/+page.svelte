@@ -19,7 +19,9 @@
   let source = $state<string | null>(null);
   let off = $state(new Set<number>()); // the source's tags left out
   let replace = $state(false);
-  let filter = $state(''); // '' all, 'none' untagged, else a tag's name
+  // Ids in the address, so a reload or a link from a tag's page keeps them.
+  let filter = $state(page.url.searchParams.get('tag') ?? ''); // '' all, 'none' untagged, else a tag's id
+  let without = $state(page.url.searchParams.get('without') ?? ''); // '' or a tag's id
   let selected = $state.raw(new Set<string>());
   let loading = $state(true);
   let saving = $state(false);
@@ -41,10 +43,17 @@
   const list = (is: number[]) => is.map(leaf).join(', ');
   const bare = (id: string) => !has(id).some((i) => tags[i].copyable);
 
+  // A tag stands for those inside it as well.
+  const family = (id: string) => {
+    const name = tags.find((t) => t.id === id)?.name;
+    return new Set(tags.flatMap((t, i) => (name && (t.name === name || t.name.startsWith(name + '/')) ? [i] : [])));
+  };
+  const wanted = $derived(family(filter));
+  const unwanted = $derived(family(without));
+
   const visible = $derived(photos.filter(([id]) => {
-    if (!filter) return true;
-    if (filter === 'none') return bare(id);
-    return has(id).some((i) => tags[i].name === filter || tags[i].name.startsWith(filter + '/'));
+    if (filter === 'none' ? !bare(id) : filter && !has(id).some((i) => wanted.has(i))) return false;
+    return !without || !has(id).some((i) => unwanted.has(i));
   }));
   const offered = $derived(source ? has(source).filter((i) => tags[i].copyable) : []);
   const chosen = $derived(offered.filter((i) => !off.has(i)));
@@ -155,6 +164,9 @@
       photos = d.photos.map((p) => [p[0], p[1]]);
       on = new Map(d.photos.map((p) => [p[0], p[2]]));
       if (source && !on.has(source)) source = null;
+      // Tags in an old link may be gone.
+      if (filter && filter !== 'none' && !tags.some((t) => t.id === filter)) filter = '';
+      if (without && !tags.some((t) => t.id === without)) without = '';
       selected = new Set([...selected].filter((id) => on.has(id)));
     } catch (e: any) {
       err = e.message;
@@ -179,8 +191,13 @@
   }
 
   // Photos out of view don't stay picked: nothing is changed that you can't see.
-  function setFilter(f: string) {
+  function setFilter(f: string, not: string) {
     filter = f;
+    without = not;
+    const u = new URL(page.url);
+    f ? u.searchParams.set('tag', f) : u.searchParams.delete('tag');
+    not ? u.searchParams.set('without', not) : u.searchParams.delete('without');
+    replaceState(u, {});
     const seen = new Set(visible.map((p) => p[0]));
     selected = new Set([...selected].filter((id) => seen.has(id)));
   }
@@ -333,15 +350,19 @@
     {/if}
   {:else}
   <div class="row filter">
-    <select aria-label="Show photos" value={filter} onchange={(e) => setFilter(e.currentTarget.value)}>
+    <select aria-label="Show photos" value={filter} onchange={(e) => setFilter(e.currentTarget.value, without)}>
       <option value="">All photos</option>
       <option value="none">Untagged</option>
-      {#each tags as t (t.id)}<option value={t.name}>{t.name}</option>{/each}
+      {#each tags as t (t.id)}<option value={t.id}>{t.name}</option>{/each}
+    </select>
+    <select aria-label="Without tag" value={without} onchange={(e) => setFilter(filter, e.currentTarget.value)}>
+      <option value="">Without…</option>
+      {#each tags as t (t.id)}<option value={t.id}>without {t.name}</option>{/each}
     </select>
     <span class="muted small">{visible.length.toLocaleString()} photo{visible.length === 1 ? '' : 's'}{source ? '. Tap the ones to copy to, or a day.' : ''}</span>
   </div>
   {#if visible.length}
-    {#key filter}<PhotoGrid photos={visible} bind:selected {caption} {details} onpick={source ? null : pickSource} fixed={source} />{/key}
+    {#key `${filter} ${without}`}<PhotoGrid photos={visible} bind:selected {caption} {details} onpick={source ? null : pickSource} fixed={source} />{/key}
   {:else}<div class="card empty"><p>No photos here.</p></div>{/if}
   {/if}
 {/if}
@@ -395,7 +416,7 @@
   .chip { min-height: 38px; padding: .25rem .8rem; border-radius: 999px; overflow-wrap: anywhere; touch-action: manipulation; }
   .chip.on { background: var(--primary); color: var(--primary-fg); border-color: var(--primary); font-weight: 600; }
   .text { border: none; background: none; color: var(--primary); padding: .35rem 0; }
-  .filter select { flex: 0 1 220px; min-width: 0; min-height: 44px; }
+  .filter select { flex: 1 1 140px; max-width: 260px; min-width: 0; min-height: 44px; }
   .names { display: flex; gap: .25rem; }
   .names > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .add, .drop, .kept { display: block; overflow-wrap: anywhere; }

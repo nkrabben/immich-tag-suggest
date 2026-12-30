@@ -81,8 +81,8 @@
 {:else if !loaded}<p class="muted">Loading…</p>
 {:else}
   {#if view === 'empty' && empty.length}
-    <p class="muted small">Not on any photo, not even in the trash, and neither is any tag inside them. This app doesn't delete tags:
-      open one in Immich to delete it there.</p>
+    <p class="muted small">Not on any photo, not even in the trash, and neither is any tag inside them. To delete one,
+      open it in Immich.</p>
   {/if}
   <ul class="card tree">
     {#each rows as t (t.id)}

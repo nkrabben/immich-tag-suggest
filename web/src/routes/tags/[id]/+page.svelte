@@ -3,6 +3,7 @@
   import { api, fmtTime, type Tag, type TreeTag } from '$lib/api';
   import { refreshStatus, toast } from '$lib/stores.svelte';
   import HowMatching from '$lib/HowMatching.svelte';
+  import MoveTag from '$lib/MoveTag.svelte';
 
   let tree = $state<TreeTag[] | null>(null);
   let err = $state('');
@@ -58,7 +59,8 @@
 {:else if tree && !tag}<p class="muted">This tag no longer exists in Immich.</p>
 {:else if tag}
   <h1>{tag.short}</h1>
-  <p class="muted sub">{tag.photo_count.toLocaleString()} photo{tag.photo_count === 1 ? '' : 's'}</p>
+  <p class="muted sub">{tag.photo_count.toLocaleString()} photo{tag.photo_count === 1 ? '' : 's'}
+    {#if tag.photo_count || inside.length}· <a href="/tags/copy?tag={tag.id}">See them, or those without another tag</a>{/if}</p>
 
   {#if inside.length}
     <section>
@@ -139,6 +141,7 @@
       </div>
     {/if}
   </section>
+  {#key tag.id}<MoveTag {tag} tags={tree!} reload={load} />{/key}
   {#if t}<HowMatching />{/if}
 {:else}<p class="muted">Loading…</p>{/if}
 

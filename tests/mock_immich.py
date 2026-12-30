@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import re
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 import httpx
@@ -25,6 +26,7 @@ class MockImmich:
     locked_assets: set[str] = field(default_factory=set)  # tag writes -> no_permission
     fail_status: int | None = None  # force every write to return this status
     requests: list[httpx.Request] = field(default_factory=list)
+    after_write: Callable[[], None] | None = None  # e.g. to copy the new state to Postgres
 
     @property
     def writes(self) -> list[tuple[str, str, list[str]]]:
@@ -36,7 +38,13 @@ class MockImmich:
         return out
 
     def client(self) -> httpx.Client:
-        return httpx.Client(transport=httpx.MockTransport(self.handle), base_url="http://immich")
+        return httpx.Client(transport=httpx.MockTransport(self.serve), base_url="http://immich")
+
+    def serve(self, req: httpx.Request) -> httpx.Response:
+        r = self.handle(req)
+        if req.method in WRITE_METHODS and self.after_write:
+            self.after_write()
+        return r
 
     def handle(self, req: httpx.Request) -> httpx.Response:
         self.requests.append(req)
@@ -61,8 +69,24 @@ class MockImmich:
             tid = str(uuid.uuid4())
             parent = self.tags.get(body.get("parentId") or "")
             value = f"{parent['value']}/{body['name']}" if parent else body["name"]
-            self.tags[tid] = {"id": tid, "name": body["name"], "value": value, "parentId": body.get("parentId")}
+            self.tags[tid] = {"id": tid, "name": body["name"], "value": value, "parentId": body.get("parentId"),
+                              "color": body.get("color")}
             return httpx.Response(201, json=self.tags[tid])
+        mt = re.fullmatch(r"/api/tags/([^/]+)", p)
+        if mt and mt.group(1) in self.tags:
+            tag = self.tags[mt.group(1)]
+            if m == "PATCH":
+                old, tag["name"] = tag["value"], json.loads(req.content)["name"]
+                new = "/".join([*old.split("/")[:-1], tag["name"]])
+                for t in self.tags.values():
+                    if t["value"] == old or t["value"].startswith(old + "/"):
+                        t["value"] = new + t["value"][len(old):]
+                return httpx.Response(200, json=tag)
+            if m == "DELETE":
+                for i in [i for i, t in self.tags.items() if (t["value"] + "/").startswith(tag["value"] + "/")]:
+                    del self.tags[i]
+                    self.tag_assets.pop(i, None)
+                return httpx.Response(204)
         mt = re.fullmatch(r"/api/tags/([^/]+)/assets", p)
         if mt and m in ("PUT", "DELETE"):
             tid = mt.group(1)

@@ -39,6 +39,7 @@ It needs these permissions:
 |---|---|
 | `tag.read`, `tag.create`, `tag.update` | find tags, create and rename `{Tag}/suggested` |
 | `tag.asset` | add and remove tags on photos |
+| `tag.delete` | optional: delete the old tag after moving it |
 | `asset.read`, `asset.view` | asset details, thumbnail fallback |
 | `user.read` | `/api/users/me`, to identify the tag owner |
 | `job.read` | check that smart search has finished |
@@ -215,11 +216,32 @@ anywhere inside it or were marked "None". A photo tagged `Place/Abroad/Paris`
 counts for `Place/Abroad` and for `Place`. A category's page lists the gaps by year; tap one
 to sort just those photos.
 
+### Rename, move and combine tags
+
+A tag's page → **Rename or move**. Choose the parent and the name; the page lists
+what every tag inside would be called before you confirm. In dry run it only shows
+that. One change runs at a time, not during a run, and carries on if you leave.
+
+- **Rename** needs Immich 4 (3.0 can't yet), which does it in place: the tag, its photos and all
+  settings stay as they are.
+- **Move:** Immich can't, so the app makes the tags again at the new place and moves
+  the photos over, trashed ones included. Each photo loses the old tag only after
+  getting the new one. Sorting, tracking and skip settings follow. If it stops half
+  way, do the same again.
+- **Combine:** if a tag with that name is already there, the two become one. That
+  can't be taken apart again.
+- **Old tags** stay, empty, unless you tick "Delete the old tag"; each is deleted only
+  when no photo has it, and needs `tag.delete` on the API key. Locked photos can't be
+  changed through the API, so they keep the old tag, and it stays.
+
+There's no Undo button for this: rename or move it back instead.
+
 ### Copy tags
 
 Tags → **Copy tags between photos** puts one photo's tags on others. All your
 photos are listed by day with their tags underneath; filter by tag, or
-"Untagged". Tap the photo to copy from, then the ones to copy to, or a whole
+"Untagged". "Without…" leaves out photos with a second tag: `Place/Beach` without
+`People`, say. For both, tags inside count too. A tag's page links to its photos. Tap the photo to copy from, then the ones to copy to, or a whole
 day (up to 200 at a time). Each picked photo shows what it would gain before
 you copy. Tap a tag at the top to leave it out, or the text under a photo to see
 its full tags.
@@ -240,7 +262,7 @@ how many there were when the page was last opened.
 Tags → **Empty** lists tags you could delete: on no photo at all, trashed and
 hidden ones included, with no tag inside them in use and nothing queued for them.
 A tag can show "0 photos" and not be listed, if its photos are in the trash. The
-app never deletes tags; each row opens the tag in Immich.
+app doesn't delete them; each row opens the tag in Immich.
 
 ### Mistakes
 

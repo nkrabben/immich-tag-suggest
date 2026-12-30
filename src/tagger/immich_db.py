@@ -248,6 +248,20 @@ class ImmichDB:
         rows = self.conn.execute(q, {"owner": owner_id, "suffix": "%" + SUGGESTED_SUFFIX}).fetchall()
         return [ImmichTag(*r) for r in rows]
 
+    def all_tags(self, owner_id: str) -> list[tuple[str, str, str | None]]:
+        """(id, full name, parent) of every tag of the owner's, */suggested included."""
+        s = self.s
+        q = sql.SQL("SELECT {id}::text, {val}, {par}::text FROM {t} WHERE {uid} = %(owner)s").format(
+            id=s.c("tag", "id"), val=s.c("tag", "value"), par=s.c("tag", "parent_id"), t=s.t("tag"), uid=s.c("tag", "user_id"))
+        return self.conn.execute(q, {"owner": owner_id}).fetchall()
+
+    def all_links(self, tag_ids: Sequence[str]) -> list[tuple[str, str]]:
+        """(tag_id, asset_id) for every photo with these tags, trashed and hidden ones too."""
+        s = self.s
+        q = sql.SQL("SELECT {tag}::text, {asset}::text FROM {ta} WHERE {tag} = ANY(%(tags)s)").format(
+            tag=s.c("tag_asset", "tag_id"), asset=s.c("tag_asset", "asset_id"), ta=s.t("tag_asset"))
+        return self.conn.execute(q, {"tags": [uuid.UUID(t) for t in tag_ids]}).fetchall()
+
     def unused_tags(self, owner_id: str) -> set[str]:
         """The owner's tags that are on no photo at all, and have none inside
         that are. Unlike photo_count this looks at everything: trashed and hidden

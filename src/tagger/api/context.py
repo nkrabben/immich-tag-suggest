@@ -16,6 +16,7 @@ from ..immich_db import Provider
 from ..runner import Runner
 from ..scheduler import Scheduler
 from ..servers import Servers, split_key
+from ..tagmove import Mover
 from ..writes import Writer, remember_owner
 
 
@@ -28,6 +29,7 @@ class Ctx:
     writer: Writer
     runner: Runner
     scheduler: Scheduler
+    mover: Mover
     env_cfg: Config  # environment only
     servers: Servers
     password_hash: str | None = None  # login password set in the app
@@ -68,10 +70,11 @@ def build(cfg: Config, immich_client: httpx.Client | None = None, sqlite_path: s
     provider = Provider(cfg.db_conninfo)
     servers = Servers(client=immich_client)
     api = ImmichAPI(cfg.immich_url, cfg.immich_api_key, client=immich_client)
-    ctx = Ctx(cfg, sessions, provider, api, None, None, None, env_cfg, servers, password_hash)  # type: ignore[arg-type]
+    ctx = Ctx(cfg, sessions, provider, api, None, None, None, None, env_cfg, servers, password_hash)  # type: ignore[arg-type]
     ctx.writer = Writer(cfg, api, ctx.owners)
     ctx.runner = Runner(sessions, provider, api, ctx.writer, servers)
     ctx.scheduler = Scheduler(ctx.runner, sessions)
+    ctx.mover = Mover(sessions, provider, ctx.writer, ctx.runner)
     return ctx
 
 

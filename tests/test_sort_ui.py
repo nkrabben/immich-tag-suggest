@@ -496,3 +496,73 @@ def test_similar_shots(server, page, world):  # noqa: F811
     card.wait_for(state="detached")
     page.get_by_role("button", name="All photos").click()
     page.locator(".tile").first.wait_for()
+
+
+def test_rename_and_move_a_tag(server, page, world, pg):  # noqa: F811
+    from tests.test_tagmove import link
+
+    page.set_viewport_size({"width": 390, "height": 844})
+    http, mock, t = server["http"], server["mock"], world.tags
+    link(mock, world.lib, pg, "world_sort_ui")
+    shot = lambda n: SHOTS and (page.wait_for_timeout(300), page.screenshot(path=str(SHOTS / n), full_page=True))  # noqa: E731
+    page.goto(f"{server['base']}/tags")
+    page.get_by_role("button", name="Show tags in Place", exact=True).click()
+    page.get_by_role("link", name="Beach").wait_for()
+    shot("tags-tree.png")
+    page.goto(f"{server['base']}/tags/{t['Place']}")
+    page.get_by_text("Rename or move").click()
+    page.get_by_label("Name").fill("Places")
+    plan = page.get_by_test_id("plan")
+    plan.get_by_text("Place/Beach → Places/Beach").wait_for()
+    assert plan.get_by_role("button", name="Rename").is_disabled()  # dry run
+    shot("tag-rename.png")
+    object.__setattr__(server["ctx"].cfg, "dry_run_forced", False)
+    assert http.put("/api/settings", json={"dry_run": False}).status_code == 200
+    page.get_by_label("Name").fill("Location")
+    plan.get_by_text("Place/Beach → Location/Beach").wait_for()
+    page.get_by_role("button", name="Rename").click()
+    page.get_by_text("Now called Location").wait_for()
+    page.get_by_role("heading", name="Location", exact=True).wait_for()
+
+    page.goto(f"{server['base']}/tags/{t['Subject/Car']}")
+    page.get_by_text("Rename or move").click()
+    page.get_by_label("Inside").select_option(t["Outer"])
+    plan.get_by_text("Subject/Car → Outer/Car").wait_for()
+    page.get_by_label("Delete the old tag from Immich once empty").check()
+    shot("tag-move.png")
+    assert page.evaluate("document.documentElement.scrollWidth") <= 390
+    n = len(mock.tag_assets[t["Subject/Car"]])
+    page.get_by_role("button", name="Move", exact=True).click()
+    page.get_by_text("1 old tag deleted").wait_for()
+    assert page.get_by_text(f"{n} photos moved over.").is_visible()
+    page.get_by_role("heading", name="Car", exact=True).wait_for()
+    page.locator(".sub", has_text=f"{n} photos").wait_for()
+    shot("tag-moved.png")
+    page.get_by_label("Inside").select_option(t["Subject"])
+    page.get_by_label("Name").fill("dog")
+    page.get_by_text("Subject/Dog already exists.").wait_for()
+    shot("tag-combine.png")
+
+
+def test_with_one_tag_without_another(server, page, world):  # noqa: F811
+    page.set_viewport_size({"width": 390, "height": 844})
+    t, links = world.tags, world.lib.tag_assets
+    on = lambda name: {a for a, x in links if any(x == i for n, i in t.items() if n == name or n.startswith(name + "/"))}  # noqa: E731
+    page.goto(f"{server['base']}/tags/{t['Place/Beach']}")
+    page.get_by_role("link", name="those without another tag").click()
+    shown = lambda k: page.get_by_text(f"{k} photos", exact=True).wait_for()  # noqa: E731
+    shown(len(on("Place/Beach")))
+    page.get_by_label("Without tag").select_option("without Subject/Dog")
+    want = on("Place/Beach") - on("Subject/Dog")
+    shown(len(want))
+    if SHOTS:
+        page.wait_for_timeout(400)
+        page.screenshot(path=str(SHOTS / "without.png"))
+    assert page.evaluate("document.documentElement.scrollWidth") <= 390
+    assert {e.get_attribute("data-asset") for e in page.locator(".tile").all()} == want
+    page.reload()
+    shown(len(want))
+    page.get_by_label("Without tag").select_option("without Subject")  # those inside it count
+    page.get_by_text("No photos here.").wait_for()
+    page.get_by_label("Show photos").select_option("")
+    shown(len(world.lib.assets) - 1 - len(on("Subject")))  # Bob's one isn't listed

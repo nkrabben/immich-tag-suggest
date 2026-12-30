@@ -665,9 +665,27 @@ fixture embeddings), Playwright smoke test for Review.
   a different tag unless `remove` (photo -> tags the page showed as going) covers
   it. Removals wait for the added tags through decision_ref.
 - Not copied: the tag being sorted, tags to skip, and tags inside either.
+- Filter: photos with one tag and without another (user's request, 2026-12-29); tags
+  inside either count. Kept in the address as ?tag=&without= (ids).
 - Similar shots (user's request, 2026-12-29): GET /api/copy/similar groups own
   photos by Sort's rule (10 min, similarity 0.92, against the group's first
   photo) but regardless of tags and of photos in between, and returns groups
   whose copyable tags differ. Embeddings are loaded only where tags differ
   within a run of shots. "Fine as they are" stores a hash of photos + tags in
   `similar_ok`. Setting `similar` keeps the last count for Home.
+
+## Rename and move tags (user's request, 2026-12-29)
+- tagmove.py, POST /api/tag-move/plan (preview), POST /api/tag-move, GET for
+  progress. Runs in a thread under the run lock. Never in dry run, nor with
+  changes still queued.
+- Same parent and a free name: PATCH /api/tags/{id} {name} (Immich 4, checked against
+  the v4.0.0 source; v3.0.0 can't), and the reply is compared, as older versions ignore the name.
+- Otherwise create the subtree at the new place, reusing tags already there (case
+  ignored), then per 50 photos add the new tag and remove the old. All tag_asset
+  rows count, so trashed and hidden photos aren't lost. Locked photos are left out:
+  Immich refuses them to API keys.
+- Deleting old tags is the only place the app deletes a tag: only if ticked for
+  that move, innermost first, and only when Immich's database shows no photo and no
+  tag inside. The API refuses to combine unless the page had shown it.
+- Ids are handed over in: sort, exclude_tags, mistakes, tracked_tag,
+  discovered_tag, sort_answer, tag_keep. Earlier actions can't be undone after it.

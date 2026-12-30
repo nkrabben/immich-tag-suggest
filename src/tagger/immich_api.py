@@ -145,10 +145,28 @@ class ImmichAPI:
 
     # ---- writes (call only from writes.py) ------------------------------------
 
-    def create_tag(self, name: str, parent_id: str | None = None) -> dict:
+    def rename_tag(self, tag_id: str, name: str) -> dict:
+        """Immich 4 can do this; older ones refuse it, or ignore the name. Compare the reply."""
+        log.info("immich write: rename tag=%s to name=%s", tag_id, name)
+        path = f"/api/tags/{tag_id}"
+        try:
+            return self._request("PATCH", path, write=True, json={"name": name}).json()
+        except ImmichError as e:
+            if "HTTP 404" not in str(e):
+                raise
+            return self._request("PUT", path, write=True, json={"name": name}).json()  # before PATCH existed
+
+    def delete_tag(self, tag_id: str) -> None:
+        """Takes the tags inside it along."""
+        log.info("immich write: delete tag=%s", tag_id)
+        self._request("DELETE", f"/api/tags/{tag_id}", write=True)
+
+    def create_tag(self, name: str, parent_id: str | None = None, color: str | None = None) -> dict:
         body: dict[str, Any] = {"name": name}
         if parent_id:
             body["parentId"] = parent_id
+        if color:
+            body["color"] = color
         log.info("immich write: create tag name=%s parent=%s", name, parent_id)
         return self._request("POST", "/api/tags", write=True, json=body).json()
 
