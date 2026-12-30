@@ -370,6 +370,7 @@
             if (im.naturalHeight) ratios[it.asset_id] = im.naturalWidth / im.naturalHeight;
           }}
         />
+        {#if it.video}<span class="video-mark" role="img" aria-label="Video">▶</span>{/if}
         {#if showScore}<span class="badge score">{it.score.toFixed(2)}</span>{/if}
         {#if showOwner && !it.writable}<span class="badge owner">Owned by {it.owner_name}</span>{/if}
         <span class="check" aria-hidden="true">✓</span>
@@ -415,7 +416,7 @@
   <div class="fast" role="dialog" aria-label="Fast review">
     <div class="fast-top row">
       <strong>{tags.find((t) => t.id === tagId)?.name}</strong>
-      <span class="muted">{reviewed} of {total} reviewed · score {current.score.toFixed(3)}</span>
+      <span class="muted">{reviewed} of {total} reviewed · score {current.score.toFixed(3)}{current.video ? ' · video, preview image only' : ''}</span>
       {#if !current.writable}<span class="pill">Owned by {current.owner_name}</span>{/if}
       <div class="spacer"></div>
       {#if snack}<button onclick={undo} title={snack}>Undo</button>{/if}

@@ -67,7 +67,7 @@ export interface TreeTag {
 export interface Item {
   id: number; asset_id: string; owner_id: string; owner_name: string; writable: boolean; score: number;
   server: string | null; // null = the main Immich server
-  status: string; thumb: string; immich_url: string | null;
+  status: string; thumb: string; immich_url: string | null; video: boolean;
 }
 export interface Page {
   tag: { id: number; name: string }; items: Item[]; next: string | null;

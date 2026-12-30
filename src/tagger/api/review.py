@@ -16,7 +16,7 @@ from .. import review
 from ..immich_api import ImmichAPI, ImmichError
 from ..immich_db import Provider, SchemaError, is_valid_uuid
 from ..servers import split_key
-from ..state import Server, Suggestion, TrackedTag
+from ..state import RemoteVideo, Server, Suggestion, TrackedTag
 from ..writes import SafetyError
 from .context import Ctx, get_ctx
 
@@ -78,6 +78,10 @@ def suggestions(tag_id: int, status: str = "pending", owner: str = "all", cursor
             Suggestion.tracked_tag_id == tag_id).distinct())]
 
         servers = {sv.id: sv for sv in s.scalars(select(Server))}
+        keys = [r.asset_id for r in rows]
+        videos = set(s.scalars(select(RemoteVideo.asset_id).where(RemoteVideo.asset_id.in_(keys))))
+        with ctx.provider.db() as db:
+            videos |= db.videos([k for k in keys if split_key(k)[0] is None])
 
         def server_name(key: str) -> str | None:
             sid = split_key(key)[0]
@@ -102,7 +106,7 @@ def suggestions(tag_id: int, status: str = "pending", owner: str = "all", cursor
                 "owner_name": owner_name(r.owner_id), "server": server_name(r.asset_id), "writable": r.writable,
                 "score": r.score, "status": r.status,
                 "thumb": f"/api/thumb/{r.asset_id}",
-                "immich_url": immich_url(r),
+                "immich_url": immich_url(r), "video": r.asset_id in videos,
             } for r in rows],
             "next": f"{rows[-1].score!r}:{rows[-1].id}" if more else None,
             "counts": {k: counts.get(k, 0) for k in STATUSES},

@@ -64,6 +64,7 @@ COLUMN_CANDIDATES = {
         "original_path": ["originalPath"],
         "checksum": ["checksum"],
         "library_id": ["libraryId"],
+        "type": ["type"],
     },
     "user": {"id": ["id"], "name": ["name"], "email": ["email"], "deleted_at": ["deletedAt"]},
     "tag": {"id": ["id"], "user_id": ["userId"], "value": ["value"], "parent_id": ["parentId"]},
@@ -74,8 +75,8 @@ COLUMN_CANDIDATES = {
     "system_metadata": {"key": ["key"], "value": ["value"]},
 }
 OPTIONAL_TABLES = {"tag_closure", "system_metadata"}
-# Only used to check that two servers run the same CLIP model.
-OPTIONAL_COLUMNS = {("asset", "checksum"), ("asset", "library_id"),
+# Only used to check that two servers run the same CLIP model; type: to know videos.
+OPTIONAL_COLUMNS = {("asset", "checksum"), ("asset", "library_id"), ("asset", "type"),
                     ("system_metadata", "key"), ("system_metadata", "value")}
 
 
@@ -362,6 +363,19 @@ class ImmichDB:
         q = sql.SQL("SELECT {a_id}::text FROM {asset_user} WHERE a.visibility::text = 'locked' AND {elig}").format(
             a_id=self.s.c("asset", "id", "a"), asset_user=self._asset_join_user(), elig=self._eligible())
         return {r[0] for r in self.conn.execute(q)}
+
+    def videos(self, asset_ids: Iterable[str] | None = None) -> set[str]:
+        """Eligible videos, of everyone's or among these. Immich embeds only their
+        preview image, so what they look like says little about their tags."""
+        if "type" not in self.s.cols["asset"]:
+            return set()
+        q = sql.SQL("SELECT {a_id}::text FROM {asset_user} WHERE {type}::text = 'VIDEO' AND {elig}").format(
+            a_id=self.s.c("asset", "id", "a"), type=self.s.c("asset", "type", "a"), asset_user=self._asset_join_user(), elig=self._eligible())
+        params = {}
+        if asset_ids is not None:
+            params["ids"] = [uuid.UUID(a) for a in asset_ids]
+            q = sql.SQL("{} AND {} = ANY(%(ids)s)").format(q, self.s.c("asset", "id", "a"))
+        return {a for (a,) in self.conn.execute(q, params)}
 
     def taken_at(self, owner_id: str, asset_ids: Iterable[str] | None = None) -> dict[str, str]:
         """{asset_id: when it was taken (sortable text)} for this owner's

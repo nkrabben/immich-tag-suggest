@@ -592,3 +592,37 @@ def test_excluded_tag_photos_are_never_suggested(client, live):
         live.su.execute("UPDATE tag SET value = 'Secret' WHERE id = %s", (priv,))
         c.post("/api/runs", json={}); _wait(c)
         assert c.get("/api/settings").json()["exclude_tags"] == [{"id": priv, "name": "Secret"}]
+
+
+# ---- videos ---------------------------------------------------------------------------
+
+def test_videos_are_never_examples_but_are_suggested(tracked, monkeypatch):
+    lv = tracked
+    before = lv.stat("Dog").positives
+    dogs = sorted(lv.w.groups["dog_tagged"])
+    make = lambda ids: lv.su.execute("UPDATE asset SET type = 'VIDEO' WHERE id = ANY(%s::uuid[])", (list(ids),))  # noqa: E731
+    make(dogs[:2])
+    bystander = sorted(lv.w.groups["a_unrel"])[:40]  # untagged: not counter-examples either
+    make(bystander)
+    with lv.app.sessions.begin() as s:  # as left by a version that learned from videos
+        state.set_setting(s, "without_videos", [])
+        rejected = next(x for x in s.scalars(select(Suggestion).where(Suggestion.status == "pending").order_by(Suggestion.id)))
+        s.add(Decision(tracked_tag_id=rejected.tracked_tag_id, asset_id=rejected.asset_id, label="negative", source="review"))
+        rejected.status = "rejected"
+        make([rejected.asset_id])
+    used: set[str] = set()
+    real = type(lv.app.runner)._vectors
+    monkeypatch.setattr(type(lv.app.runner), "_vectors", staticmethod(lambda db, ids, mat, row: (used.update(ids), real(db, ids, mat, row))[1]))
+    lv.run()
+    st = lv.stat("Dog")
+    assert st.positives == before - 2 and st.full_pass and st.scored > 500
+    assert used and not used & {*dogs[:2], *bystander, rejected.asset_id}
+    # Once is enough, and a video that looks right is still suggested.
+    a = lv.new_asset(lv.w.a, lv.dog_like())
+    make([a])
+    lv.run()
+    st = lv.stat("Dog")
+    assert not st.full_pass and st.scored == 1 and lv.suggestion("Dog", a) is not None
+    make(dogs[2:])
+    lv.run(full=True)
+    assert "not counting" in lv.stat("Dog").error_text and "videos" in lv.stat("Dog").error_text

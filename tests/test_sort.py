@@ -677,3 +677,51 @@ def test_train_edge_cases():
     two = categories.train({"x": v(3 * a, 5), "y": v(3 * b, 5)})
     assert two.rank(categories.l2_normalize(np.stack([a, b, np.eye(16)[7]])))[2][1] is None  # like neither
     assert [r[0][0] for r in two.rank(np.stack([a, b]))] == ["x", "y"]
+
+
+@pytest.fixture
+def as_videos(pg):
+    """Make some photos videos for one test."""
+    with pg.connect("sortworld") as c:
+        yield lambda *ids: c.execute("UPDATE asset SET type = 'VIDEO' WHERE id = ANY(%s::uuid[])", (list(ids),))
+        c.execute("UPDATE asset SET type = 'IMAGE'")
+
+
+def test_videos_teach_nothing_and_get_no_pick(sc, sw, as_videos):
+    configure(sc, sw)
+    items = sc.get("/api/sort", params={"limit": 100}).json()["items"]
+    place = sw.tags["Place"]
+    a = next(aid(i) for i in items if i["answers"][place]["pick"])
+    as_videos(a)
+    it = next(i for i in sc.get("/api/sort", params={"limit": 100}).json()["items"] if aid(i) == a)
+    assert it["photos"][0]["video"] and it["answers"][place]["pick"] is None and it["answers"][place]["top"]
+    assert it["photos"][0]["answers"][place]["pick"] is None
+    assert sc.get("/api/sort/all").json()["videos"] == [a] == sc.get("/api/copy").json()["videos"]
+    # Picked together with a photo: nothing preselected for the two either.
+    b = next(aid(i) for i in items if aid(i) != a)
+    assert sc.post("/api/sort/picked", json={"asset_ids": [a, b]}).json()["items"][0]["answers"][place]["pick"] is None
+    # With every tagged photo a video there is nothing to learn from.
+    as_videos(*(x for x, _ in sw.lib.tag_assets))
+    d = sc.get("/api/sort", params={"limit": 100}).json()
+    assert d["left"] == 60 and not any(i["answers"][place]["top"] for i in d["items"])
+
+
+def test_videos_are_no_similar_shots(sc, sw, as_videos):
+    configure(sc, sw, tag="Burst")
+    b = sw.burst
+    sc.post("/api/copy", json={"asset_ids": [b["s0"], b["s2"]], "tag_ids": [sw.tags["Place/Beach"]]})
+    mine = lambda: [set(g) for g in sc.get("/api/copy/similar").json()["groups"] if b["s0"] in g or b["s1"] in g]  # noqa: E731
+    assert mine() == [{b[f"s{i}"] for i in range(4)}]
+    as_videos(b["s1"], b["s3"])
+    assert mine() == []
+    configure(sc, sw, cats=("Subject",), tag="Burst")
+    units = [{p["asset_id"] for p in i["photos"]} for i in sc.get("/api/sort").json()["items"]]
+    assert {b["s1"]} in units and {b["s3"]} in units
+
+
+def test_videos_are_no_mistakes(sc, sw, mislabelled, as_videos):
+    a, _, _ = mislabelled
+    find = lambda: [i["asset_id"] for i in sc.get("/api/mistakes", params={"category": sw.tags["Place"]}).json()["items"]]  # noqa: E731
+    assert a in find()
+    as_videos(a)
+    assert a not in find()

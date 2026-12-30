@@ -50,7 +50,9 @@ def listing(s: Session, db: ImmichDB, owner: str) -> dict:
     for tag, asset in links(s, db, owner, t.all):
         on.setdefault(asset, []).append(at[tag])
     photos = sorted(own_photos(s, db, owner).items(), key=lambda p: (p[1], p[0]), reverse=True)
-    return {"tags": [{"id": x.id, "name": x.value, "copyable": x.id in t.copyable, "single": t.single.get(x.id)} for x in order],
+    videos = db.videos()
+    return {"videos": [a for a, _ in photos if a in videos],
+            "tags": [{"id": x.id, "name": x.value, "copyable": x.id in t.copyable, "single": t.single.get(x.id)} for x in order],
             "photos": [(a, taken[:10], sorted(on.get(a, ()))) for a, taken in photos]}
 
 
@@ -125,12 +127,16 @@ def _key(assets: Iterable[str], on: dict[str, frozenset[str]]) -> str:
 def similar(s: Session, db: ImmichDB, owner: str) -> list[list[str]]:
     """Groups of near-identical shots (as in Sort: taken within minutes, looking
     alike) that don't all have the same tags, newest first. Unlike in Sort, another
-    photo in between doesn't split a group."""
+    photo in between doesn't split a group. No videos: a matching preview image
+    doesn't mean they show the same."""
     on = _copyable_tags(s, db, owner)
     none: frozenset[str] = frozenset()
     gap = timedelta(minutes=GROUP_MINUTES)
     runs: list[list[tuple[str, datetime]]] = []
+    videos = db.videos()
     for asset, taken in sorted(own_photos(s, db, owner).items(), key=lambda p: (p[1], p[0])):
+        if asset in videos:
+            continue
         at = datetime.fromisoformat(taken)
         if runs and at - runs[-1][-1][1] <= gap:
             runs[-1].append((asset, at))

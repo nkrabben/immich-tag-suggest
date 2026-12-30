@@ -689,3 +689,11 @@ fixture embeddings), Playwright smoke test for Review.
   tag inside. The API refuses to combine unless the page had shown it.
 - Ids are handed over in: sort, exclude_tags, mistakes, tracked_tag,
   discovered_tag, sort_answer, tag_keep. Earlier actions can't be undone after it.
+
+## Videos (user's request, 2026-12-29)
+- asset.type = VIDEO. Immich embeds only the preview image, so a video's tags may
+  not match its embedding. Left out of positives, hard and soft negatives, Sort's examples,
+  Mistakes and Similar shots; never grouped, nothing preselected in Sort.
+- Still candidates for suggestions, still sorted, copied, moved and counted in coverage.
+- Setting `without_videos`: tracked tags that had their one full pass after this
+  change. `remote_video`: videos on other servers as of the last run, for the mark in Review.

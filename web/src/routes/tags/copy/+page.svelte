@@ -9,11 +9,12 @@
 
   // single: the category, where Sorting allows one tag per photo.
   type T = { id: string; name: string; copyable: boolean; single: string | null };
-  type Listing = { tags: T[]; photos: [string, string, number[]][] };
+  type Listing = { videos: string[]; tags: T[]; photos: [string, string, number[]][] };
   type Plan = { add: number[]; drop: number[]; kept: number[] };
   const MAX = 200; // the server's limit for one go
 
   let tags = $state.raw<T[]>([]);
+  let videos = $state.raw(new Set<string>());
   let photos = $state.raw<[string, string][]>([]); // [asset id, day], newest first
   let on = $state.raw(new Map<string, number[]>()); // photo -> its tags, as positions in the list
   let source = $state<string | null>(null);
@@ -161,6 +162,7 @@
     try {
       const d = await api.get<Listing>('/api/copy');
       tags = d.tags;
+      videos = new Set(d.videos);
       photos = d.photos.map((p) => [p[0], p[1]]);
       on = new Map(d.photos.map((p) => [p[0], p[2]]));
       if (source && !on.has(source)) source = null;
@@ -362,7 +364,7 @@
     <span class="muted small">{visible.length.toLocaleString()} photo{visible.length === 1 ? '' : 's'}{source ? '. Tap the ones to copy to, or a day.' : ''}</span>
   </div>
   {#if visible.length}
-    {#key `${filter} ${without}`}<PhotoGrid photos={visible} bind:selected {caption} {details} onpick={source ? null : pickSource} fixed={source} />{/key}
+    {#key `${filter} ${without}`}<PhotoGrid photos={visible} {videos} bind:selected {caption} {details} onpick={source ? null : pickSource} fixed={source} />{/key}
   {:else}<div class="card empty"><p>No photos here.</p></div>{/if}
   {/if}
 {/if}

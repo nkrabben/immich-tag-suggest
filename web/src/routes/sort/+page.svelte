@@ -11,7 +11,7 @@
   type Category = { id: string; name: string; multi: boolean; options: Option[] };
   type Answer = { tagged: string[]; none: boolean; pick: string | null; top: string[] };
   type Answers = Record<string, Answer>;
-  type Shot = { asset_id: string; thumb: string; immich_url: string; answers: Answers };
+  type Shot = { asset_id: string; thumb: string; immich_url: string; video: boolean; answers: Answers };
   // One photo, or a group of near-identical shots that share one set of answers.
   type Unit = { photos: Shot[]; answers: Answers; analysed: boolean };
   // Tags, or tags to create; null for "None". More than one only where the category allows it.
@@ -404,7 +404,7 @@
 {:else if info}
   <div class="sorter">
     <div class="stage">
-      <div class="photo"><Photo thumb={cur.photos[shown].thumb} dim={out.has(cur.photos[shown].asset_id)} /></div>
+      <div class="photo"><Photo thumb={cur.photos[shown].thumb} dim={out.has(cur.photos[shown].asset_id)} video={cur.photos[shown].video} /></div>
       {#if cur.photos.length > 1}
         <div class="strip" role="group" aria-label={grid ? 'Picked photos' : 'Similar shots'}>
           {#each cur.photos as p, i (p.asset_id)}
@@ -419,6 +419,9 @@
       {#if refused}
         <div class="refused" role="alert"><strong>Not saved in Immich</strong><br />{refused}<br />
           <span class="small">Save tries again, {grid ? 'Back' : 'Skip'} leaves it for later. <a href="/settings/safety#failed">All failed changes</a></span></div>
+      {/if}
+      {#if cur.photos.some((p) => p.video)}
+        <p class="muted small">{cur.photos.length > 1 ? 'Some of these are videos' : 'This is a video'}. The app only sees the preview image, so nothing is picked for you.</p>
       {/if}
       {#if !cur.analysed}
         <p class="muted small">No recommendations: either Immich's smart search hasn't processed this photo yet, or no tag in these categories has 3 photos.</p>

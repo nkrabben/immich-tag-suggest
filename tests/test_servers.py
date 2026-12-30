@@ -290,3 +290,17 @@ def test_no_changes_during_a_run(two):
         assert two.c.delete(f"/api/servers/{sv['id']}").status_code == 409
     finally:
         two.ctx.runner.lock.release()
+
+
+def test_videos_on_the_other_server_are_marked(two):
+    model_name(two.su, "ViT-B-32__openai")
+    model_name(two.su2, "ViT-B-32__openai")
+    two.su2.execute("UPDATE asset SET type = 'VIDEO' WHERE id = ANY(%s::uuid[])", (sorted(two.dogs),))
+    two.add()
+    two.track_dog()
+    two.run()
+    seen = {split_key(i["asset_id"])[1]: i["video"] for i in two.remote()}
+    assert seen and all(v == (a in two.dogs) for a, v in seen.items()) and any(seen.values())
+    two.su2.execute("UPDATE asset SET type = 'IMAGE'")
+    two.run()
+    assert not any(i["video"] for i in two.remote())

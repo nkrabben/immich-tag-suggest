@@ -60,3 +60,5 @@ th { color: var(--muted); font-weight: 500; font-size: .85rem; }
 .pill.success { color: var(--ok); } .pill.failed { color: var(--bad); } .pill.partial { color: var(--warn); }
 .pill.running { color: var(--info); }
 kbd { border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 5px; padding: 0 .3rem; font-size: .8em; }
+/* On a video's preview image: there is more to it than you see. */
+.video-mark { position: absolute; right: 6px; top: 6px; display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; background: #000a; color: #fff; font-size: 11px; line-height: 1; padding-left: 2px; pointer-events: none; }

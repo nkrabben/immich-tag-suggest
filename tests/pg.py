@@ -102,7 +102,8 @@ CREATE TABLE asset (id uuid PRIMARY KEY, "ownerId" uuid NOT NULL REFERENCES "use
                     "createdAt" timestamptz NOT NULL, "fileCreatedAt" timestamptz NOT NULL,
                     "deletedAt" timestamptz, "originalPath" text NOT NULL,
                     checksum bytea, "libraryId" uuid,
-                    visibility asset_visibility_enum NOT NULL DEFAULT 'timeline');
+                    visibility asset_visibility_enum NOT NULL DEFAULT 'timeline',
+                    type varchar NOT NULL DEFAULT 'IMAGE');
 CREATE TABLE tag (id uuid PRIMARY KEY, "userId" uuid NOT NULL REFERENCES "user"(id),
                   value varchar NOT NULL, "parentId" uuid REFERENCES tag(id));
 CREATE TABLE tag_asset ("assetsId" uuid NOT NULL REFERENCES asset(id), "tagsId" uuid NOT NULL REFERENCES tag(id),
@@ -139,6 +140,7 @@ class Asset:
     vec: np.ndarray | None  # None = no embedding yet
     visibility: str = "timeline"  # timeline|archive|locked|hidden
     trashed: bool = False
+    video: bool = False
     created: datetime = field(default_factory=lambda: datetime(2024, 1, 1, tzinfo=UTC))
 
 
@@ -221,6 +223,8 @@ class Library:
                     sql.Identifier(T("asset", "assets"))),
                 rows,
             )
+            if not legacy:
+                cur.execute("UPDATE asset SET type = 'VIDEO' WHERE id = ANY(%s::uuid[])", ([a.id for a in self.assets.values() if a.video],))
             # Parents before children so the parentId FK holds.
             ordered, done = [], set()
             while len(ordered) < len(self.tags):

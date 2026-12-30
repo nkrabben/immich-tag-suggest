@@ -566,3 +566,24 @@ def test_with_one_tag_without_another(server, page, world):  # noqa: F811
     page.get_by_text("No photos here.").wait_for()
     page.get_by_label("Show photos").select_option("")
     shown(len(world.lib.assets) - 1 - len(on("Subject")))  # Bob's one isn't listed
+
+
+def test_videos_are_marked(server, page, world, pg):  # noqa: F811
+    page.set_viewport_size({"width": 390, "height": 844})
+    http = server["http"]
+    http.put("/api/sort/setup", json={"tag_id": world.tags["Inbox"], "category_ids": [world.tags["Place"]]})
+    a = http.get("/api/sort").json()["items"][0]["photos"][0]["asset_id"]
+    s = http.get(f"/api/tags/{server['tag']}/suggestions").json()["items"][0]["asset_id"]
+    with pg.connect("world_sort_ui") as c:
+        c.execute("UPDATE asset SET type = 'VIDEO' WHERE id = ANY(%s::uuid[])", ([a, s],))
+    page.goto(f"{server['base']}/sort")
+    page.get_by_text("This is a video.").wait_for()
+    page.get_by_role("img", name="Video").wait_for()
+    assert page.locator(".chip[aria-pressed=true]").count() == 0
+    if SHOTS:
+        page.wait_for_timeout(400)
+        page.screenshot(path=str(SHOTS / "video-sort.png"))
+    page.get_by_role("button", name="All photos").click()
+    page.locator(f"[data-asset='{a}']").get_by_role("img", name="Video").wait_for()
+    page.goto(f"{server['base']}/review?tag={server['tag']}")
+    page.locator(f"[data-asset='{s}']").get_by_role("img", name="Video").wait_for()

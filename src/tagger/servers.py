@@ -141,6 +141,12 @@ class MultiDB:
             out |= {make_key(sid, a) for a in got}
         return out
 
+    def videos(self) -> set[str]:
+        out = self.home.videos()
+        for sid, got in self._each(lambda _, db: db.videos()):
+            out |= {make_key(sid, a) for a in got}
+        return out
+
     def users(self) -> dict[int, list[dict]]:
         return dict(self._each(lambda sid, db: [{"id": make_key(sid, u.id), "name": u.name} for u in db.users()]))
 

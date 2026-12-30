@@ -4,7 +4,7 @@
   import { api } from '$lib/api';
   import PhotoGrid from '$lib/PhotoGrid.svelte';
 
-  type All = { configured: boolean; tag: string; total: number; left: number; still_tagged: number; photos: [string, string][] };
+  type All = { configured: boolean; tag: string; total: number; left: number; still_tagged: number; photos: [string, string][]; videos: string[] };
   let { query, busy, onload, ontag }: {
     query: string; busy: boolean; onload: (a: All) => void; ontag: (ids: string[]) => void;
   } = $props();
@@ -13,6 +13,7 @@
 
   let photos = $state.raw<[string, string][]>([]); // [asset id, day], newest first
   let selected = $state.raw(new Set<string>());
+  let videos = $state.raw(new Set<string>());
   let loading = $state(true);
   let err = $state('');
 
@@ -21,6 +22,7 @@
     try {
       const a = await api.get<All>(`/api/sort/all?${query}`);
       photos = a.photos ?? [];
+      videos = new Set(a.videos);
       const live = new Set(photos.map((p) => p[0]));
       selected = new Set([...selected].filter((id) => live.has(id)));
       onload(a);
@@ -49,7 +51,7 @@
   <div class="card empty"><p>Nothing left to sort here.</p></div>
 {:else}
   <p class="muted small">Tap photos to pick them, or a day to pick all of it. Double-tap to view one large.</p>
-  <PhotoGrid {photos} bind:selected />
+  <PhotoGrid {photos} {videos} bind:selected />
 {/if}
 
 {#if selected.size}

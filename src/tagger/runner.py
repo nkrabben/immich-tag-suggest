@@ -26,6 +26,7 @@ from .state import (
     Decision,
     DiscoveredTag,
     EmbeddedAsset,
+    RemoteVideo,
     Run,
     RunTagStat,
     Server,
@@ -57,6 +58,7 @@ class _Ctx:
     now: datetime
     eligible: dict[str, str]  # asset_id -> owner_id (eligible + embedded)
     excluded: set[str] = field(default_factory=set)  # photos with an excluded tag
+    videos: set[str] = field(default_factory=set)  # never examples: their preview may not show what they're tagged for
     absent: set[int] = field(default_factory=set)  # enabled servers left out of this run
 
 
@@ -175,6 +177,8 @@ class Runner:
                             self._refresh_server_users(s, multi)
                             ctx.absent = set(s.scalars(select(Server.id).where(Server.enabled))) - set(multi.others)
                             self._update_embedded(s, ctx)
+                            ctx.videos = multi.videos()
+                            self._remember_videos(s, ctx)
                             # 6. sync decisions
                             self._sync_decisions(s, db, ctx)
                             # Excluded tags: drop pending suggestions, skip as candidates.
@@ -401,6 +405,15 @@ class Runner:
             s.add(d)
         return d
 
+    @staticmethod
+    def _remember_videos(s: Session, ctx: _Ctx) -> None:
+        now = {a for a in ctx.videos if split_key(a)[0] is not None}
+        old = {v.asset_id: v for v in s.scalars(select(RemoteVideo))}
+        for a, v in old.items():
+            if a not in now and split_key(a)[0] not in ctx.absent:
+                s.delete(v)
+        s.add_all(RemoteVideo(asset_id=a) for a in now - old.keys())
+
     # ---- scoring --------------------------------------------------------------
 
     def _score_all(self, s: Session, db: MultiDB, ctx: _Ctx) -> list[str]:
@@ -422,6 +435,7 @@ class Runner:
 
         # Per-tag candidate lists, then one matrix for their union (spec §5).
         plans: dict[int, dict] = {}
+        clean = set(get_setting(s, "without_videos") or [])
         for tag in tags:
             positives = db.tag_asset_ids(ctx.owner_id, tag.immich_tag_id, tag.include_descendants)
             decided = dict(
@@ -430,7 +444,10 @@ class Runner:
             # Expired suggestions (trashed then restored, model change) may come back.
             suggested = set(s.scalars(select(Suggestion.asset_id).where(
                 Suggestion.tracked_tag_id == tag.id, Suggestion.status != "expired")))
-            n_pos = len(set(positives) | {a for a, l in decided.items() if l == "positive"})
+            n_pos = len((set(positives) | {a for a, l in decided.items() if l == "positive"}) - ctx.videos)
+            if tag.id not in clean and ctx.videos & (set(positives) | decided.keys()):
+                tag.last_scored_seen_at = None  # it learned from videos before: look at every photo again
+            clean.add(tag.id)
             base = tag.positives_at_full
             if tag.last_scored_seen_at is not None and (base is None or n_pos >= base * REFRESH_GROWTH):
                 # Tag has grown enough since its last full pass: re-check old photos.
@@ -445,6 +462,7 @@ class Runner:
             ]
             plans[tag.id] = {"positives": positives, "decided": decided, "cands": cands}
 
+        set_setting(s, "without_videos", sorted(clean))
         union = set().union(*(p["cands"] for p in plans.values()))
         t0 = time.monotonic()
         if len(union) > 0.8 * len(ctx.eligible):
@@ -483,6 +501,10 @@ class Runner:
         pos_ids = set(plan["positives"]) | {a for a, l in decided.items() if l == "positive"}
         hard_ids = {a for a, l in decided.items() if l == "negative"} - pos_ids
 
+        videos = len(pos_ids & ctx.videos)
+        exclude = pos_ids | hard_ids
+        pos_ids, hard_ids = pos_ids - ctx.videos, hard_ids - ctx.videos
+
         # Sorted: set order varies per process (hash seed), and it decides the
         # CV folds, so unsorted the auto threshold differed between restarts.
         pos = self._vectors(db, sorted(pos_ids), mat, row)
@@ -490,11 +512,11 @@ class Runner:
         tag.positive_count, tag.negative_count = len(pos), len(hard)
         stat.positives = len(pos)
         if len(pos) < scorer.MIN_POSITIVES:
-            raise scorer.NotEnoughPositives(f"{len(pos)} positives")
+            raise scorer.NotEnoughPositives(
+                f"{len(pos)} positives" + (f", not counting {videos} video{'s' if videos > 1 else ''}" if videos else ""))
 
         n_soft = min(SOFT_NEG_RATIO * len(pos), SOFT_NEG_MAX)
-        exclude = pos_ids | hard_ids
-        pool = [a for a in eligible_ids if a not in exclude]
+        pool = [a for a in eligible_ids if a not in exclude and a not in ctx.videos]
         soft_ids = [pool[i] for i in rng.choice(len(pool), size=min(n_soft, len(pool)), replace=False)] if pool else []
         soft = self._vectors(db, soft_ids, mat, row)
         stat.negatives = len(hard) + len(soft)

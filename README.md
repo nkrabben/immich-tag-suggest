@@ -236,6 +236,15 @@ that. One change runs at a time, not during a run, and carries on if you leave.
 
 There's no Undo button for this: rename or move it back instead.
 
+### Videos
+
+Immich describes a video by its preview image only, while its tags may be about
+anything in it. So videos are never used as examples: not for tracked tags, not
+in Sort, and your rejections of videos don't count against a tag either. They're also
+left out of Mistakes and Similar shots. They still get suggestions and still turn
+up in Sort, with nothing preselected, marked ▶. A tag needs 3 photos, videos not
+counted, to learn from. Tags tracked before this get one full rescan.
+
 ### Copy tags
 
 Tags → **Copy tags between photos** puts one photo's tags on others. All your

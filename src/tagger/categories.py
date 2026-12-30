@@ -228,6 +228,7 @@ class Library:
     tagged: dict[str, dict[str, set[str]]]  # category -> asset -> option ids it has
     none: dict[str, set[str]]  # category -> assets answered "none fits"
     deeper: dict[str, set[str]]  # category -> assets with one of its deeper tags
+    videos: set[str]  # everyone's. Never examples, and nothing is preselected for them
 
     def answered(self, cat: str, asset: str) -> bool:
         return bool(self.tagged[cat].get(asset)) or asset in self.none[cat] or asset in self.deeper[cat]
@@ -273,7 +274,7 @@ def library(s: Session, db: ImmichDB, owner: str, photos: dict[str, str], cats: 
             SortAnswer.category_id.in_(list(tagged)), SortAnswer.immich_tag_id.is_(None))):
         none[cat].add(asset)
 
-    lib = Library([], len(photos), tagged, none, deeper)
+    lib = Library([], len(photos), tagged, none, deeper, db.videos())
     lib.photos = sorted(((a, t) for a, t in photos.items() if not all(lib.answered(c.id, a) for c in cats)),
                         key=lambda p: (p[1], p[0]), reverse=True)
     return lib
@@ -378,12 +379,13 @@ def coverage_by_year(s: Session, db: ImmichDB, owner: str, category: str) -> dic
             "years": [{"year": y, "total": n, "missing": m} for y, (n, m) in sorted(years.items(), reverse=True)]}
 
 
-def _examples(cat: Category, tagged: dict[str, set[str]]) -> dict[str, list[str]]:
+def _examples(cat: Category, tagged: dict[str, set[str]], videos: set[str]) -> dict[str, list[str]]:
     """option -> photos showing it. A photo with several of the category's tags
-    says nothing about which one to choose, so it's left out."""
+    says nothing about which one to choose, so it's left out. So are videos: their
+    tag may be about something the preview image doesn't show."""
     out: dict[str, list[str]] = {o: [] for o in cat.options}
     for asset in sorted(tagged):
-        if len(tagged[asset]) == 1:
+        if len(tagged[asset]) == 1 and asset not in videos:
             out[next(iter(tagged[asset]))].append(asset)
     rng = np.random.default_rng(0)
     return {o: v if len(v) <= MAX_EXAMPLES else [v[i] for i in rng.choice(len(v), MAX_EXAMPLES, replace=False)]
@@ -411,7 +413,7 @@ def group(photos: list[tuple[str, str]], cats: list[Category], lib: Library,
         g = out[-1] if out else []
         # Compared with the group's first photo, so a slow pan can't chain into one huge group.
         if (prev and abs(prev[0] - at) <= timedelta(minutes=GROUP_MINUTES) and prev[1] == have and len(g) < GROUP_MAX
-                and asset in vec and g[0] in vec and float(vec[asset] @ vec[g[0]]) >= GROUP_SIMILARITY):
+                and not {asset, g[0]} & lib.videos and asset in vec and g[0] in vec and float(vec[asset] @ vec[g[0]]) >= GROUP_SIMILARITY):
             g.append(asset)
         else:
             out.append([asset])
@@ -424,7 +426,7 @@ def next_units(db: ImmichDB, cats: list[Category], lib: Library, photos: list[tu
     """The first units of photos, with recommendations, and whether more follow.
     as_one: all of these photos are one unit, as the user picked them."""
     window = photos if as_one else photos[:limit * 5 if grouped else limit]
-    ex = {c.id: _examples(c, lib.tagged[c.id]) for c in cats}
+    ex = {c.id: _examples(c, lib.tagged[c.id], lib.videos) for c in cats}
     ids, mat = db.embeddings({a for a, _ in window}.union(*(v for e in ex.values() for v in e.values())))
     row = {a: i for i, a in enumerate(ids)}
     vec = {a: mat[row[a]] for a, _ in window if a in row}
@@ -457,6 +459,12 @@ def next_units(db: ImmichDB, cats: list[Category], lib: Library, photos: list[tu
             u.each[i][c.id] = r
         for u, r in zip(whole, ranked[len(flat):]):
             u.answers[c.id] = r
+        for u in units:
+            for a, e in zip(u.photos, u.each):
+                if a in lib.videos:
+                    e[c.id] = {**e[c.id], "pick": None}
+            if lib.videos.intersection(u.photos):
+                u.answers[c.id] = {**u.answers[c.id], "pick": None}
     return units, more
 
 
@@ -475,9 +483,10 @@ def mistakes(s: Session, db: ImmichDB, owner: str, cat: Category) -> list[Mistak
     """Own photos whose tag the category's other photos argue against: a model
     that never saw the photo would confidently have preselected another tag."""
     mine = own_photos(s, db, owner)
-    tagged = library(s, db, owner, {}, [cat]).tagged[cat.id]
-    ex = _examples(cat, tagged)
-    single = {a: next(iter(t)) for a, t in tagged.items() if len(t) == 1}
+    lib = library(s, db, owner, {}, [cat])
+    tagged = lib.tagged[cat.id]
+    ex = _examples(cat, tagged, lib.videos)
+    single = {a: next(iter(t)) for a, t in tagged.items() if len(t) == 1 and a not in lib.videos}
     ids, mat = db.embeddings(single)
     row = {a: i for i, a in enumerate(ids)}
     names = {o: [a for a in v if a in row] for o, v in ex.items()}

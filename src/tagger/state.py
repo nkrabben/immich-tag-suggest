@@ -66,6 +66,14 @@ class EmbeddedAsset(Base):
     first_seen_at: Mapped[datetime] = mapped_column(DateTime, index=True)
 
 
+class RemoteVideo(Base):
+    """Videos on the other servers as of the last run, so Review can mark them
+    without connecting there. The main server is asked directly."""
+
+    __tablename__ = "remote_video"
+    asset_id: Mapped[str] = mapped_column(String, primary_key=True)
+
+
 class DiscoveredTag(Base):
     __tablename__ = "discovered_tag"
     immich_tag_id: Mapped[str] = mapped_column(String, primary_key=True)
@@ -259,6 +267,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "sort": {"tag_id": None, "category_ids": [], "multi_ids": [], "untag": True},
     "mistakes": None,  # {category: possible mistakes when last checked}, for Home
     "similar": None,  # similar shots tagged differently, when last checked, for Home
+    "without_videos": [],  # tracked tags that have had a full pass since videos stopped being examples
     "dry_run": True,
     "model_fingerprint": None,
     "fingerprint_asset_ids": [],

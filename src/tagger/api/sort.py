@@ -112,7 +112,7 @@ def _batch(ctx: Ctx, sc: categories.Scope, lib: categories.Library, units: list[
             for o in c.options.values()]} for c in cats],
         "items": [{
             "analysed": u.analysed, "answers": answers(u.photos, u.answers),
-            "photos": [{"asset_id": a, "thumb": f"/api/thumb/{a}", "immich_url": f"{url}/photos/{a}",
+            "photos": [{"asset_id": a, "thumb": f"/api/thumb/{a}", "immich_url": f"{url}/photos/{a}", "video": a in lib.videos,
                         "answers": answers([a], rec)} for a, rec in zip(u.photos, u.each)],
         } for u in units],
         "next": next_,
@@ -133,7 +133,8 @@ def all_photos(category: str | None = None, year: str | None = None, ctx: Ctx = 
         lib = categories.library(s, db, owner, sc.photos, sc.cats)
         return {"configured": True, "tag": sc.title, "total": lib.total, "left": len(lib.photos),
                 "still_tagged": len(categories.still_tagged(s, db, owner, sc, lib)),
-                "photos": [(a, t[:10]) for a, t in lib.photos]}
+                "photos": [(a, t[:10]) for a, t in lib.photos],
+                "videos": [a for a, _ in lib.photos if a in lib.videos]}
 
 
 class Picked(BaseModel):

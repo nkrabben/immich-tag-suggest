@@ -2,13 +2,14 @@
   // Photos by day, any number selectable; a double tap shows one large.
   import type { Snippet } from 'svelte';
 
-  let { photos, selected = $bindable(), caption, details, onpick, fixed = null }: {
+  let { photos, selected = $bindable(), caption, details, onpick, fixed = null, videos }: {
     photos: [string, string][]; // [asset id, day], newest first
     selected: Set<string>;
     caption?: Snippet<[string]>; // under each photo; tapping it shows the photo large
     details?: Snippet<[string]>; // under the large photo
     onpick?: ((id: string) => void) | null; // set: a tap hands over that one photo instead of selecting
     fixed?: string | null; // marked, and can't be selected
+    videos?: Set<string>;
   } = $props();
 
   const STEP = 300; // tiles added at a time, so thousands of photos stay quick
@@ -82,6 +83,7 @@
             const im = e.currentTarget as HTMLImageElement;
             if (im.naturalHeight) ratios[id] = im.naturalWidth / im.naturalHeight;
           }} />
+          {#if videos?.has(id)}<span class="video-mark" role="img" aria-label="Video">▶</span>{/if}
           {#if !onpick}<span class="check" aria-hidden="true">✓</span>{/if}
         </button>
         {#if caption}<button class="caption" aria-label="Tags of photo {d.start + i + 1}" onclick={() => (large = id)}>{@render caption(id)}</button>{/if}
