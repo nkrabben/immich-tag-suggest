@@ -114,7 +114,7 @@ class PendingWrite(Base):
     immich_tag_id: Mapped[str] = mapped_column(String)
     asset_id: Mapped[str] = mapped_column(String)  # always a tag owner's asset
     # For a tag_remove that waits for added tags: the last tag_add it depends on.
-    # For that tag_add: the one before it, and so on. Set only by Sort and Mistakes.
+    # For that tag_add: the one before it, and so on. Set only by Sort, Mistakes and Copy tags.
     decision_ref: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     status: Mapped[str] = mapped_column(String, default="queued")

@@ -67,7 +67,7 @@
   onMount(load);
 </script>
 
-<h1>Tags</h1>
+<div class="row head"><h1>Tags</h1><div class="spacer"></div><a href="/tags/copy">Copy tags between photos</a></div>
 <div class="tools">
   <input type="search" placeholder="Search tags" aria-label="Search tags" bind:value={q} />
   <div class="seg" role="group" aria-label="Show">
@@ -128,6 +128,9 @@
 <HowMatching />
 
 <style>
+  .head { margin-bottom: .75rem; }
+  .head h1 { margin: 0; }
+  .head a { padding: .6rem 0; }
   .tools { display: flex; flex-wrap: wrap; gap: .6rem; margin-bottom: .75rem; }
   .tools input { flex: 1 1 180px; min-height: 44px; }
   .tree { list-style: none; margin: 0; padding: 0; overflow: hidden; }

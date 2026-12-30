@@ -8,6 +8,7 @@ against each other. Nothing here writes to Immich except save(), through Writer.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
@@ -232,13 +233,25 @@ class Library:
         return bool(self.tagged[cat].get(asset)) or asset in self.none[cat] or asset in self.deeper[cat]
 
 
+def links(s: Session, db: ImmichDB, owner: str, tags: Iterable[str]) -> set[tuple[str, str]]:
+    """(tag, asset) as it will be once the dry-run queue is applied."""
+    # Queued new tags have no Immich id to look up yet.
+    want = set(tags)
+    out = set(db.tag_links(owner, [t for t in want if not split_new_tag(t)]))
+    # In queue order: a tag can be added, taken off and added again before anything is sent.
+    for kind, tag, asset in s.execute(select(PendingWrite.kind, PendingWrite.immich_tag_id, PendingWrite.asset_id).where(
+            PendingWrite.status == "queued").order_by(PendingWrite.id)):
+        if tag in want:
+            (out.add if kind == "tag_add" else out.discard)((tag, asset))
+    return out
+
+
 def library(s: Session, db: ImmichDB, owner: str, photos: dict[str, str], cats: list[Category]) -> Library:
     """photos: asset -> taken.
 
     Immich says which tags a photo has. The app's own answers add only what
     Immich can't know: "none fits". Tags still queued by dry run count as well.
     A tag you later remove in Immich, or a write that failed, is therefore asked again."""
-    links: set[tuple[str, str]] = set()
     tagged: dict[str, dict[str, set[str]]] = {c.id: {} for c in cats}
     none: dict[str, set[str]] = {c.id: set() for c in cats}
     deeper: dict[str, set[str]] = {c.id: set() for c in cats}
@@ -254,13 +267,7 @@ def library(s: Session, db: ImmichDB, owner: str, photos: dict[str, str], cats: 
         for c in above.get(tag, ()):
             deeper[c].add(asset)
 
-    # Queued new tags have no Immich id to look up yet.
-    links.update(db.tag_links(owner, [t for t in cat_of.keys() | above.keys() if not split_new_tag(t)]))
-    # In queue order: a tag can be added, taken off and added again before anything is sent.
-    for kind, tag, asset in s.execute(select(PendingWrite.kind, PendingWrite.immich_tag_id, PendingWrite.asset_id).where(
-            PendingWrite.status == "queued").order_by(PendingWrite.id)):
-        (links.add if kind == "tag_add" else links.discard)((tag, asset))
-    for tag, asset in links:
+    for tag, asset in links(s, db, owner, cat_of.keys() | above.keys()):
         has(tag, asset)
     for cat, asset in s.execute(select(SortAnswer.category_id, SortAnswer.asset_id).where(
             SortAnswer.category_id.in_(list(tagged)), SortAnswer.immich_tag_id.is_(None))):

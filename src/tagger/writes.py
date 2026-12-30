@@ -12,7 +12,8 @@ Safety rules enforced here, not left to callers:
   These pass it: undo, for a tag the app itself added; "Change to" in
   Review → Mistakes, for the one photo and tag the user tapped; and Sort, for
   the tag being sorted, on photos that are done, and for a tag that was already
-  set and that the user changed there
+  set and that the user changed there; and Copy tags, for a tag shown as being
+  replaced on that photo
 - a removal that depends on added tags (decision_ref) is sent only once all of
   them were added, so a failure never leaves the photo with less than it had
 """

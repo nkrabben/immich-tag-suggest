@@ -215,6 +215,20 @@ anywhere inside it or were marked "None". A photo tagged `Place/Abroad/Paris`
 counts for `Place/Abroad` and for `Place`. A category's page lists the gaps by year; tap one
 to sort just those photos.
 
+### Copy tags
+
+Tags → **Copy tags between photos** puts one photo's tags on others. All your
+photos are listed by day with their tags underneath; filter by tag, or
+"Untagged". Tap the photo to copy from, then the ones to copy to, or a whole
+day (up to 200 at a time). Each picked photo shows what it would gain before
+you copy. Tap a tag at the top to leave it out, or the text under a photo to see
+its full tags.
+
+A category set up in Sorting without "Several tags" takes one tag: a photo with
+a different one there keeps it, unless you tick "Replace". The old tag then goes
+only after Immich has taken the new one. The starting tag, tags to skip and
+`/suggested` tags are never copied. Dry run and Undo work as everywhere else.
+
 ### Empty tags
 
 Tags → **Empty** lists tags you could delete: on no photo at all, trashed and

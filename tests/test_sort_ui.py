@@ -390,3 +390,66 @@ def test_mistakes(server, page, world):  # noqa: F811
     if SHOTS:
         page.wait_for_timeout(600)
         page.screenshot(path=str(SHOTS / "home.png"))
+
+
+def test_copy_tags(server, page, world):  # noqa: F811
+    page.set_viewport_size({"width": 390, "height": 844})
+    http = server["http"]
+    cats = [world.tags[c] for c in ("Place", "Subject")]
+    http.put("/api/sort/setup", json={"tag_id": world.tags["Inbox"], "category_ids": cats})
+    shot = lambda n: SHOTS and (page.wait_for_timeout(400), page.screenshot(path=str(SHOTS / n)))  # noqa: E731
+    page.goto(f"{server['base']}/tags")
+    page.get_by_role("link", name="Copy tags between photos").click()
+    tiles = page.locator(".tile")
+    tiles.first.wait_for()
+    shot("copy-start.png")
+    d = http.get("/api/copy").json()
+    name = [t["name"] for t in d["tags"]]
+    on = {a: {name[i] for i in ts} for a, _, ts in d["photos"]}
+    show = page.get_by_label("Show photos")
+    tile = lambda a: page.locator(f"[data-asset='{a}']")  # noqa: E731
+    # An untagged photo can't be the source.
+    show.select_option("Untagged")
+    tiles.first.click()
+    page.get_by_text("That photo has no tags to copy").wait_for()
+    show.select_option("Place/Beach")
+    src = next(a for a in on if on[a] == {"Place/Beach", "Subject/Dog"})
+    tile(src).click()
+    chips = page.get_by_role("region", name="Copy from")
+    chips.get_by_role("button", name="Dog").wait_for()
+    # Copy to an untagged photo and one with another place.
+    show.select_option("")
+    other = next(a for a in on if on[a] == {"Place/City", "Subject/Dog"})
+    bare = next(a for a in on if on[a] == {"Inbox"})
+    tile(bare).click()
+    while not tile(other).count():
+        page.mouse.wheel(0, 4000)
+        page.wait_for_timeout(100)
+    tile(other).click()
+    cell = lambda a: page.locator(".cell", has=tile(a)).locator(".caption")  # noqa: E731
+    assert cell(bare).inner_text() == "+ Beach, Dog" and cell(other).inner_text() == "keeps City"
+    page.get_by_role("button", name="Copy to 1 photo").get_by_text("1 keeps a different tag").wait_for()
+    page.get_by_label("Replace tags in one-tag categories").check()
+    assert cell(other).inner_text().split("\n") == ["+ Beach", "− City"]
+    shot("copy-preview.png")
+    assert page.evaluate("document.documentElement.scrollWidth") <= 390
+    page.get_by_role("button", name="Copy to 2 photos").click()
+    page.get_by_text("Tags copied to 2 photos").wait_for()
+    q = {(w["kind"], w["immich_tag_id"], w["asset_id"]) for w in http.get("/api/pending-writes").json()["items"]}
+    t = world.tags
+    assert q == {("tag_add", t["Place/Beach"], bare), ("tag_add", t["Subject/Dog"], bare),
+                 ("tag_add", t["Place/Beach"], other), ("tag_remove", t["Place/City"], other)}
+    assert cell(other).inner_text() == "Beach, Dog"
+    page.get_by_role("button", name="Undo").click()
+    page.get_by_role("button", name="Copy to 2 photos").wait_for()
+    assert http.get("/api/pending-writes").json()["total"] == 0
+    # Leaving a tag out, and the full names under the large photo.
+    chips.get_by_role("button", name="Beach").click()
+    assert cell(other).inner_text() == "has them all"
+    cell(other).click()
+    page.locator(".details").get_by_text("Place/City").wait_for()
+    shot("copy-large.png")
+    page.get_by_role("button", name="Close full screen").click()
+    # Photos out of view don't stay picked.
+    show.select_option("Untagged")
+    page.get_by_role("button", name="Copy to 1 photo").wait_for()

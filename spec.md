@@ -441,6 +441,7 @@ Safety:
 - Never remove a real (non-/suggested) tag from a photo, except when the
   user undoes their own accept within the undo window, or taps "Change to"
   on that photo in Review → Mistakes, or changes a tag already set in Sort, or
+  ticks "Replace" in Copy tags (only tags the page showed as going), or
   finishes sorting it (the sorted tag only, and only once every new tag was
   added; can be turned off)
 - Never write to, or create tags for, any user other than the tag owner
@@ -655,3 +656,12 @@ fixture embeddings), Playwright smoke test for Review.
 - Safety rule widened: a real tag may also be removed by "Change to", for the one
   photo tapped. The removal refers to its tag_add (decision_ref) and is sent only
   if that one was applied.
+
+## Copy tags (user's request, 2026-12-29)
+- Page /tags/copy, linked from Tags: a source photo, then any number of targets
+  (max 200 per copy). GET /api/copy lists every own photo with its tags (as
+  positions in the tag list); POST /api/copy {asset_ids, tag_ids, remove}.
+- Only adds, except in categories Sorting limits to one tag: there a photo keeps
+  a different tag unless `remove` (photo -> tags the page showed as going) covers
+  it. Removals wait for the added tags through decision_ref.
+- Not copied: the tag being sorted, tags to skip, and tags inside either.
