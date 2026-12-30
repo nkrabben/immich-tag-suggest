@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Iterable
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from .categories import SortError, _below, every_category, links, log_writes, own_photos
+from .categories import GROUP_MAX, GROUP_MINUTES, GROUP_SIMILARITY, SortError, _below, every_category, links, log_writes, own_photos
 from .immich_db import ImmichDB, ImmichTag
-from .state import ActionLog, PendingWrite, get_setting
+from .state import ActionLog, PendingWrite, SimilarOk, get_setting
 from .writes import Writer, split_new_tag
 
 
@@ -102,3 +104,69 @@ def copy(s: Session, db: ImmichDB, writer: Writer, owner: str, assets: Iterable[
     return {"action_id": action.id, "changed": len({w.asset_id for w in writes} - failed.keys()),
             "failed": [{"asset_id": a, "error": e} for a, e in failed.items()],
             "tags": {a: sorted(x) for a, x in has.items()}}
+
+
+# ---- similar shots with different tags ----------------------------------------
+
+CHUNK = 5000  # photos whose embeddings are loaded at once
+
+
+def _copyable_tags(s: Session, db: ImmichDB, owner: str) -> dict[str, frozenset[str]]:
+    on: dict[str, set[str]] = {}
+    for tag, asset in links(s, db, owner, tags(s, db, owner).copyable):
+        on.setdefault(asset, set()).add(tag)
+    return {a: frozenset(x) for a, x in on.items()}
+
+
+def _key(assets: Iterable[str], on: dict[str, frozenset[str]]) -> str:
+    return hashlib.sha256("|".join(f"{a}:{','.join(sorted(on.get(a, ())))}" for a in sorted(assets)).encode()).hexdigest()
+
+
+def similar(s: Session, db: ImmichDB, owner: str) -> list[list[str]]:
+    """Groups of near-identical shots (as in Sort: taken within minutes, looking
+    alike) that don't all have the same tags, newest first. Unlike in Sort, another
+    photo in between doesn't split a group."""
+    on = _copyable_tags(s, db, owner)
+    none: frozenset[str] = frozenset()
+    gap = timedelta(minutes=GROUP_MINUTES)
+    runs: list[list[tuple[str, datetime]]] = []
+    for asset, taken in sorted(own_photos(s, db, owner).items(), key=lambda p: (p[1], p[0])):
+        at = datetime.fromisoformat(taken)
+        if runs and at - runs[-1][-1][1] <= gap:
+            runs[-1].append((asset, at))
+        else:
+            runs.append([(asset, at)])
+    # Only where tags differ at all is it worth looking at the photos.
+    runs = [r for r in runs if len({on.get(a, none) for a, _ in r}) > 1]
+
+    found: list[tuple[datetime, list[str]]] = []
+    while runs:
+        part: list[list[tuple[str, datetime]]] = []
+        while runs and (not part or sum(map(len, part)) + len(runs[-1]) <= CHUNK):
+            part.append(runs.pop())
+        ids, mat = db.embeddings([a for r in part for a, _ in r])
+        row = {a: i for i, a in enumerate(ids)}
+        for r in part:
+            groups: list[tuple[datetime, list[str]]] = []
+            for a, at in r:
+                if a not in row:
+                    continue
+                # Compared with a group's first photo, so a slow pan can't chain into one.
+                near = [g for g in groups if at - g[0] <= gap and len(g[1]) < GROUP_MAX]
+                sims = [float(mat[row[a]] @ mat[row[g[1][0]]]) for g in near]
+                if sims and max(sims) >= GROUP_SIMILARITY:
+                    near[sims.index(max(sims))][1].append(a)
+                else:
+                    groups.append((at, [a]))
+            found += [g for g in groups if len({on.get(a, none) for a in g[1]}) > 1]
+    ok = set(s.scalars(select(SimilarOk.key)))
+    return [g for _, g in sorted(found, key=lambda x: (x[0], x[1]), reverse=True) if _key(g, on) not in ok]
+
+
+def accept(s: Session, db: ImmichDB, owner: str, assets: list[str]) -> int:
+    """These may differ: don't list them again unless a tag changes. Returns the action, for undo."""
+    action = ActionLog(suggestion_ids=[], decision="similar", writes_performed=[])
+    s.add(action)
+    s.flush()
+    s.add(SimilarOk(key=_key(assets, _copyable_tags(s, db, owner)), action_id=action.id))
+    return action.id

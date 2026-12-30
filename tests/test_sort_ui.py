@@ -453,3 +453,46 @@ def test_copy_tags(server, page, world):  # noqa: F811
     # Photos out of view don't stay picked.
     show.select_option("Untagged")
     page.get_by_role("button", name="Copy to 1 photo").wait_for()
+
+
+def test_similar_shots(server, page, world):  # noqa: F811
+    page.set_viewport_size({"width": 390, "height": 844})
+    http, t, b = server["http"], world.tags, world.burst
+    cats = [t["Place"], t["Subject"]]
+    http.put("/api/sort/setup", json={"tag_id": t["Burst"], "category_ids": cats})
+    copy = lambda a, *names: http.post("/api/copy", json={"asset_ids": [a], "tag_ids": [t[n] for n in names]})  # noqa: E731
+    for s in ("s0", "s1", "s2", "s3"):
+        copy(b[s], "Subject/Dog")
+    copy(b["s0"], "Place/Beach")
+    page.goto(server["base"])
+    page.get_by_role("link", name="Compare similar shots").click()
+    card = page.get_by_role("region", name="Similar shots").filter(has=page.locator(f"[data-shot='{b['s0']}']"))
+    card.wait_for()
+    assert "All have Dog" in card.inner_text() and card.locator(".extra").all_inner_texts() == ["Beach"]
+    total = http.get("/api/status").json()["similar"]
+    if SHOTS:
+        page.wait_for_timeout(400)
+        page.screenshot(path=str(SHOTS / "similar.png"))
+    shot = lambda s: card.locator(f"[data-shot='{b[s]}']")  # noqa: E731
+    shot("s1").get_by_role("button", name="View large").click()
+    page.get_by_role("button", name="Close full screen").click()
+    shot("s0").get_by_role("button", name="Copy from this").click()
+    assert "+ Beach" in shot("s1").inner_text()
+    shot("s3").get_by_role("button", name="Copy to this").click()  # leave one out
+    if SHOTS:
+        page.wait_for_timeout(400)
+        page.screenshot(path=str(SHOTS / "similar-copy.png"))
+    assert page.evaluate("document.documentElement.scrollWidth") <= 390
+    page.get_by_role("button", name="Copy to 2 photos").click()
+    page.get_by_text("Tags copied to 2 photos").wait_for()
+    assert card.locator(".extra").all_inner_texts() == ["Beach"] * 3  # s3 still differs
+    card.get_by_role("button", name="Fine as they are").click()
+    card.wait_for(state="detached")
+    page.get_by_role("button", name=f"Similar shots {total - 1}", exact=True).wait_for()
+    page.get_by_role("button", name="Undo").click()
+    card.wait_for()
+    shot("s0").get_by_role("button", name="Copy from this").click()
+    page.get_by_role("button", name="Copy to 1 photo").click()
+    card.wait_for(state="detached")
+    page.get_by_role("button", name="All photos").click()
+    page.locator(".tile").first.wait_for()

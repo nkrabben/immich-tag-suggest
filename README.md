@@ -229,6 +229,12 @@ a different one there keeps it, unless you tick "Replace". The old tag then goes
 only after Immich has taken the new one. The starting tag, tags to skip and
 `/suggested` tags are never copied. Dry run and Undo work as everywhere else.
 
+**Similar shots** lists near-identical photos whose tags differ: taken within 10
+minutes of each other and looking alike, as in Sort. Each group shows what they
+all have, and what only some have. "Copy from this" picks the others for you;
+"Fine as they are" hides the group until its photos or tags change. Home shows
+how many there were when the page was last opened.
+
 ### Empty tags
 
 Tags → **Empty** lists tags you could delete: on no photo at all, trashed and

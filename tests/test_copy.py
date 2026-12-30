@@ -67,3 +67,26 @@ def test_copy_live_never_loses_a_tag(sc, sw):  # noqa: F811
     assert sc.mock.tag_assets == {city: {b}, beach: {a}} and city in r["tags"][b] and beach not in r["tags"][b]
     sc.post("/api/sort/undo", json={"action_id": r["action_id"]})
     assert sc.mock.tag_assets == {city: {a, b}, beach: set()}
+
+
+def test_similar_shots_with_different_tags(sc, sw):  # noqa: F811
+    configure(sc, sw, tag="Burst")
+    b, (beach, dog) = sw.burst, ids(sw, "Place/Beach", "Subject/Dog")
+    shots = {b[f"s{i}"] for i in range(4)}
+    mine = lambda: [g for g in sc.get("/api/copy/similar").json()["groups"] if shots & set(g)]  # noqa: E731
+    post = lambda assets, tags: sc.post("/api/copy", json={"asset_ids": assets, "tag_ids": tags}).json()  # noqa: E731
+    assert mine() == []  # only the starting tag on them: nothing to copy
+    post([b["s0"]], [beach])
+    # The other photo in between is no part of it, nor is the one an hour later.
+    (g,) = mine()
+    assert set(g) == shots
+    assert sc.get("/api/status").json()["similar"] == sc.get("/api/copy/similar").json()["total"]
+    r = sc.post("/api/copy/similar/ok", json={"asset_ids": g}).json()
+    assert mine() == []
+    sc.post("/api/sort/undo", json={"action_id": r["action_id"]})
+    assert mine() == [g]
+    sc.post("/api/copy/similar/ok", json={"asset_ids": g})
+    post([b["s1"]], [dog])  # a tag changed since: asked again
+    assert mine() == [g]
+    post(g, [beach, dog])
+    assert mine() == []

@@ -10,7 +10,7 @@
   let starting = $state(false);
   const busy = $derived(starting || !!s?.running_run_id);
   const runnable = $derived(s?.tags.some((t) => t.enabled && t.status === 'active'));
-  const jobs = $derived((sort?.left ?? 0) + (s?.pending_total ?? 0) + (s?.mistakes ?? 0) + (s?.dry_run.queued ?? 0));
+  const jobs = $derived((sort?.left ?? 0) + (s?.pending_total ?? 0) + (s?.mistakes ?? 0) + (s?.similar ?? 0) + (s?.dry_run.queued ?? 0));
 
   async function run() {
     starting = true;
@@ -46,6 +46,7 @@
     {/if}
     <a href="/review"><span>Review matches<br /><span class="muted small">{s.tags.length ? 'Photos that may belong to your tracked tags' : 'Track a tag first, on the Tags page'}</span></span><b>{s.pending_total.toLocaleString()}</b></a>
     <a href="/review/mistakes"><span>Check for mistakes<br /><span class="muted small">Photos whose tag looks wrong</span></span>{#if s.mistakes !== null}<b>{s.mistakes.toLocaleString()}</b>{/if}</a>
+    <a href="/tags/copy?view=similar"><span>Compare similar shots<br /><span class="muted small">Near-identical photos with different tags</span></span>{#if s.similar !== null}<b>{s.similar.toLocaleString()}</b>{/if}</a>
     {#if s.dry_run.queued}
       <a href="/settings/safety"><span>Apply queued changes<br /><span class="muted small">Held back by dry run</span></span><b>{s.dry_run.queued.toLocaleString()}</b></a>
     {/if}

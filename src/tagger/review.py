@@ -7,7 +7,7 @@ from datetime import timedelta
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
-from .state import ActionLog, Decision, PendingWrite, SortAnswer, Suggestion, TagKeep, TrackedTag, utcnow
+from .state import ActionLog, Decision, PendingWrite, SimilarOk, SortAnswer, Suggestion, TagKeep, TrackedTag, utcnow
 from .writes import Writer
 
 UNDO_WINDOW = timedelta(seconds=30)
@@ -84,6 +84,7 @@ def undo(s: Session, writer: Writer, action_id: int | None = None) -> dict:
         sg.status, sg.decided_at = "pending", None
     s.execute(delete(SortAnswer).where(SortAnswer.action_id == action.id))
     s.execute(delete(TagKeep).where(TagKeep.action_id == action.id))
+    s.execute(delete(SimilarOk).where(SimilarOk.action_id == action.id))
 
     reverted = 0
     # Last first: a changed tag is put back before its replacement goes.

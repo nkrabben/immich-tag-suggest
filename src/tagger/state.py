@@ -160,6 +160,16 @@ class TagKeep(Base):
     action_id: Mapped[int] = mapped_column(ForeignKey("action_log.id"))
 
 
+class SimilarOk(Base):
+    """Copy tags → Similar shots: these photos may differ in their tags."""
+
+    __tablename__ = "similar_ok"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    # Hash of the photos and their tags, so a later change of either asks again.
+    key: Mapped[str] = mapped_column(String, index=True)
+    action_id: Mapped[int] = mapped_column(ForeignKey("action_log.id"))
+
+
 class Run(Base):
     __tablename__ = "run"
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -248,6 +258,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # several from those in multi_ids. untag: then tag_id itself is removed.
     "sort": {"tag_id": None, "category_ids": [], "multi_ids": [], "untag": True},
     "mistakes": None,  # {category: possible mistakes when last checked}, for Home
+    "similar": None,  # similar shots tagged differently, when last checked, for Home
     "dry_run": True,
     "model_fingerprint": None,
     "fingerprint_asset_ids": [],

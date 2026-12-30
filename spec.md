@@ -665,3 +665,9 @@ fixture embeddings), Playwright smoke test for Review.
   a different tag unless `remove` (photo -> tags the page showed as going) covers
   it. Removals wait for the added tags through decision_ref.
 - Not copied: the tag being sorted, tags to skip, and tags inside either.
+- Similar shots (user's request, 2026-12-29): GET /api/copy/similar groups own
+  photos by Sort's rule (10 min, similarity 0.92, against the group's first
+  photo) but regardless of tags and of photos in between, and returns groups
+  whose copyable tags differ. Embeddings are loaded only where tags differ
+  within a run of shots. "Fine as they are" stores a hash of photos + tags in
+  `similar_ok`. Setting `similar` keeps the last count for Home.

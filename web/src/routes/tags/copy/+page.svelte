@@ -1,6 +1,8 @@
 <script lang="ts">
   // Copy one photo's tags to others. Every photo shows its tags; picked ones show what would change.
   import { onMount } from 'svelte';
+  import { replaceState } from '$app/navigation';
+  import { page } from '$app/state';
   import { api } from '$lib/api';
   import { refreshStatus, toast } from '$lib/stores.svelte';
   import PhotoGrid from '$lib/PhotoGrid.svelte';
@@ -22,10 +24,18 @@
   let loading = $state(true);
   let saving = $state(false);
   let err = $state('');
-  let last = $state.raw<{ action: number; before: Map<string, number[]>; picked: Set<string> } | null>(null);
+  let last = $state.raw<{ action: number; before: Map<string, number[]>; picked: Set<string>; source: string | null } | null>(null);
+  // Near-identical shots tagged differently, as a second way in.
+  let view = $state<'all' | 'similar'>(page.url.searchParams.get('view') === 'similar' ? 'similar' : 'all');
+  let alike = $state.raw<string[][] | null>(null); // null = still looking
+  let total = $state(0);
+  let simErr = $state('');
+  let asked = 0; // only the newest answer counts
+  let large = $state<string | null>(null);
   let undoTimer: ReturnType<typeof setTimeout>;
 
   const has = (id: string) => on.get(id) ?? [];
+  const days = $derived(new Map(photos));
   const leaf = (i: number) => tags[i].name.split('/').at(-1)!;
   const parentOf = (i: number) => tags[i].name.split('/').slice(0, -1).join('/');
   const list = (is: number[]) => is.map(leaf).join(', ');
@@ -65,6 +75,76 @@
   const plans = $derived(new Map(source ? picked.map((id) => [id, planFor(id)]) : []));
   const changing = $derived([...plans].filter(([, p]) => p.add.length || p.drop.length).map(([id]) => id));
   const keeping = $derived([...plans.values()].filter((p) => p.kept.length).length);
+
+  const copyable = (id: string) => has(id).filter((i) => tags[i].copyable);
+  const differ = (g: string[]) => new Set(g.map((id) => copyable(id).join())).size > 1;
+  const unlike = $derived((alike ?? []).filter((g) => g.every((id) => on.has(id)) && differ(g)));
+  const remaining = $derived(total - ((alike?.length ?? 0) - unlike.length));
+  const shared = (g: string[]) => copyable(g[0]).filter((i) => g.every((id) => has(id).includes(i)));
+
+  async function findSimilar() {
+    const n = ++asked;
+    simErr = '';
+    try {
+      const d = await api.get<{ total: number; groups: string[][] }>('/api/copy/similar');
+      if (n !== asked) return;
+      alike = d.groups;
+      total = d.total;
+      refreshStatus();
+    } catch (e: any) {
+      if (n === asked) simErr = e.message;
+    }
+  }
+
+  function setView(v: 'all' | 'similar') {
+    if (v === view || saving) return;
+    view = v;
+    source = null;
+    selected = new Set();
+    const u = new URL(page.url);
+    v === 'similar' ? u.searchParams.set('view', v) : u.searchParams.delete('view');
+    replaceState(u, {});
+    if (v === 'similar') findSimilar();
+  }
+
+  function copyWithin(g: string[], id: string) {
+    pickSource(id);
+    if (source === id) selected = new Set(g.filter((x) => x !== id));
+  }
+
+  function stop() {
+    source = null;
+    selected = new Set();
+  }
+
+  function toggleShot(id: string) {
+    const s = new Set(selected);
+    s.has(id) ? s.delete(id) : s.add(id);
+    selected = s;
+  }
+
+  function undoable(l: NonNullable<typeof last>) {
+    last = l;
+    clearTimeout(undoTimer);
+    undoTimer = setTimeout(() => (last = null), 29000); // the server allows 30 s
+  }
+
+  async function fine(g: string[]) {
+    if (saving) return;
+    saving = true;
+    try {
+      const r = await api.post<any>('/api/copy/similar/ok', { asset_ids: g });
+      undoable({ action: r.action_id, before: new Map(), picked: new Set(), source: null });
+      if (source && g.includes(source)) stop();
+      alike = (alike ?? []).filter((x) => x !== g);
+      total -= 1;
+      findSimilar();
+    } catch (e: any) {
+      toast(e.message, 'error');
+    } finally {
+      saving = false;
+    }
+  }
 
   async function load() {
     loading = true;
@@ -113,15 +193,17 @@
       const remove = Object.fromEntries(ids.filter((id) => plans.get(id)!.drop.length).map((id) => [id, plans.get(id)!.drop.map((i) => tags[i].id)]));
       const r = await api.post<any>('/api/copy', { asset_ids: ids, tag_ids: chosen.map((i) => tags[i].id), remove });
       const at = new Map(tags.map((t, i) => [t.id, i]));
-      last = { action: r.action_id, before: new Map(ids.map((id) => [id, has(id)])), picked: selected };
+      undoable({ action: r.action_id, before: new Map(ids.map((id) => [id, has(id)])), picked: selected, source });
       const now = new Map(on);
       for (const [id, ts] of Object.entries<string[]>(r.tags)) now.set(id, ts.map((t) => at.get(t)).filter((i) => i !== undefined).sort((a, b) => a - b));
       on = now;
-      clearTimeout(undoTimer);
-      undoTimer = setTimeout(() => (last = null), 29000); // the server allows 30 s
       selected = new Set(r.failed.map((f: any) => f.asset_id)); // what Immich refused stays picked
       if (r.failed.length) toast(`Immich refused ${r.failed.length} photo${r.failed.length === 1 ? '' : 's'}: ${r.failed[0].error}`, 'error');
       else toast(`Tags copied to ${r.changed} photo${r.changed === 1 ? '' : 's'}`);
+      if (view === 'similar') {
+        if (!r.failed.length) source = null;
+        findSimilar();
+      }
       refreshStatus();
     } catch (e: any) {
       toast(e.message, 'error');
@@ -138,7 +220,11 @@
     try {
       await api.post('/api/sort/undo', { action_id: l.action });
       on = new Map([...on, ...l.before]);
-      selected = l.picked;
+      if (l.source) {
+        source = l.source;
+        selected = l.picked;
+      }
+      if (view === 'similar') findSimilar();
       refreshStatus();
     } catch (e: any) {
       toast(e.message, 'error');
@@ -147,8 +233,10 @@
     }
   }
 
-  onMount(() => { load(); });
+  onMount(() => { load(); if (view === 'similar') findSimilar(); });
 </script>
+
+<svelte:window onkeydown={(e) => { if (e.key === 'Escape') large = null; }} />
 
 {#snippet caption(id: string)}
   {const p = $derived(plans.get(id))}
@@ -179,7 +267,11 @@
 {:else if loading}
   <p class="muted empty">Looking at your photos…</p>
 {:else}
-  <div class="from" role="region" aria-label="Copy from">
+  <div class="seg view" role="group" aria-label="View">
+    <button class={{ on: view === 'all' }} aria-pressed={view === 'all'} onclick={() => setView('all')}>All photos</button>
+    <button class={{ on: view === 'similar' }} aria-pressed={view === 'similar'} onclick={() => setView('similar')}>Similar shots{alike ? ` ${remaining}` : ''}</button>
+  </div>
+  {#if view === 'all' || source}<div class="from" role="region" aria-label="Copy from">
     {#if source}
       <img src="/api/thumb/{source}" alt="Copying from this one" />
       <div class="what">
@@ -196,11 +288,50 @@
             <label class="small"><input type="checkbox" bind:checked={replace} /> Replace tags in one-tag categories</label>
           {/if}
           <div class="spacer"></div>
-          <button class="text" onclick={() => (source = null)}>Change photo</button>
+          {#if view === 'all'}<button class="text" onclick={() => (source = null)}>Change photo</button>{/if}
         </div>
       </div>
     {:else}<strong>Tap the photo to copy tags from.</strong>{/if}
-  </div>
+  </div>{/if}
+  {#if view === 'similar'}
+    {#if simErr}<div class="card empty"><p class="err">{simErr}</p><button onclick={findSimilar}>Retry</button></div>
+    {:else if !alike}<p class="muted empty">Comparing your photos…</p>
+    {:else}
+      {#if unlike.length}<p class="muted small">Near-identical photos whose tags differ. Tap a photo to see it large.</p>{/if}
+      {#each unlike as g (g[0])}
+        {const both = $derived(shared(g))}
+        {const active = $derived(!!source && g.includes(source))}
+        <section class="card pair" aria-label="Similar shots">
+          <p class="small muted">{new Date(`${days.get(g[0])}T12:00`).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}{both.length ? ` · All have ${list(both)}` : ''}</p>
+          <div class="shots">
+            {#each g as id (id)}
+              <div class="shot" data-shot={id}>
+                <button class={['look', { from: id === source }]} aria-label="View large" onclick={() => (large = id)}><img src="/api/thumb/{id}" alt="" loading="lazy" /></button>
+                <div class="tags">
+                  {#if active}{@render caption(id)}
+                  {:else}
+                    {#each copyable(id).filter((i) => !both.includes(i)) as i (i)}<span class="extra">{leaf(i)}</span>{:else}<span class="muted">{both.length ? 'nothing more' : 'No tags'}</span>{/each}
+                  {/if}
+                </div>
+                {#if active && id !== source}
+                  <button aria-pressed={selected.has(id)} class={['pick', { on: selected.has(id) }]} onclick={() => toggleShot(id)}>{selected.has(id) ? '✓ Copy to this' : 'Copy to this'}</button>
+                {:else if !active && copyable(id).length}
+                  <button class="pick" onclick={() => copyWithin(g, id)}>Copy from this</button>
+                {/if}
+              </div>
+            {/each}
+          </div>
+          <div class="row">
+            {#if active}<button class="text" onclick={stop}>Cancel</button>{/if}
+            <div class="spacer"></div>
+            <button class="text" disabled={saving} onclick={() => fine(g)}>Fine as they are</button>
+          </div>
+        </section>
+      {:else}<div class="card empty"><p>No similar shots with different tags{remaining > 0 ? ' in this batch' : ''}.</p></div>{/each}
+      {#if remaining > unlike.length}<p class="muted small">{remaining - unlike.length} more come up as you go through these.</p>{/if}
+      <div class="end"></div>
+    {/if}
+  {:else}
   <div class="row filter">
     <select aria-label="Show photos" value={filter} onchange={(e) => setFilter(e.currentTarget.value)}>
       <option value="">All photos</option>
@@ -212,6 +343,13 @@
   {#if visible.length}
     {#key filter}<PhotoGrid photos={visible} bind:selected {caption} {details} onpick={source ? null : pickSource} fixed={source} />{/key}
   {:else}<div class="card empty"><p>No photos here.</p></div>{/if}
+  {/if}
+{/if}
+
+{#if large}
+  <button class="large" aria-label="Close full screen" onclick={() => (large = null)}>
+    <img src="/api/thumb/{large}?size=preview" alt="" /><span>{@render details(large)}</span>
+  </button>
 {/if}
 
 {#if source && selected.size}
@@ -227,6 +365,22 @@
 {/if}
 
 <style>
+  .view { margin-bottom: .75rem; }
+  .pair { margin: .75rem 0; }
+  .pair p { margin: 0 0 .5rem; }
+  .shots { display: flex; gap: .6rem; overflow-x: auto; }
+  .shot { flex: none; width: min(44%, 240px); display: flex; flex-direction: column; }
+  .look { padding: 0; border: 3px solid transparent; border-radius: 8px; background: var(--panel); overflow: hidden; cursor: zoom-in; }
+  .look.from { border-color: var(--primary); }
+  .look img { display: block; width: 100%; height: 170px; object-fit: contain; }
+  .tags { flex: 1; padding: .35rem 0; font-size: .85rem; }
+  .extra { display: inline-block; margin: 0 .25rem .25rem 0; padding: .1rem .55rem; border-radius: 999px; background: var(--primary-soft); color: var(--primary); font-weight: 600; overflow-wrap: anywhere; }
+  .pick { min-height: 42px; }
+  .pick.on { color: var(--primary); border-color: var(--primary); font-weight: 600; }
+  .end { height: 6rem; }
+  .large { position: fixed; inset: 0; z-index: 50; display: flex; flex-direction: column; background: #000; color: #fff; border: none; border-radius: 0; padding: 0; cursor: zoom-out; }
+  .large img { width: 100%; flex: 1; min-height: 0; object-fit: contain; }
+  .large > span { padding: .8rem 1rem calc(.8rem + env(safe-area-inset-bottom)); text-align: left; }
   .top { margin-bottom: .75rem; }
   .top h1 { margin: 0; }
   .empty { text-align: center; padding: 2rem; }
