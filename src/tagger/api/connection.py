@@ -10,13 +10,13 @@ import httpx
 import psycopg
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
-from sqlalchemy import update
+from sqlalchemy import delete, update
 
 from ..config import EDITABLE, SECRETS, Config
 from ..immich_api import ImmichAPI, ImmichError
 from ..immich_db import ImmichDB, SchemaError, connect, discover_schema
 from ..servers import short
-from ..state import PendingWrite, Suggestion, TrackedTag, get_setting, set_setting
+from ..state import UNSENT, PendingWrite, Suggestion, TrackedTag, WriteCheck, get_setting, set_setting
 from ..writes import remember_owner
 from .context import Ctx, get_ctx
 
@@ -158,7 +158,8 @@ def put_connection(body: ConnectionIn, ctx: Ctx = Depends(get_ctx)) -> dict:
 def _new_owner(s, owner: str) -> None:
     """Another Immich user or server: nothing queued or pending applies to it.
     Decisions and tracked tags are kept, but disabled as their tags aren't there."""
-    s.execute(update(PendingWrite).where(PendingWrite.status == "queued").values(status="discarded"))
+    s.execute(update(PendingWrite).where(PendingWrite.status.in_(UNSENT)).values(status="discarded"))
+    s.execute(delete(WriteCheck))
     s.execute(update(Suggestion).where(Suggestion.status == "pending").values(status="expired", mirrored=False))
     s.execute(update(TrackedTag).where(TrackedTag.status == "active").values(status="missing_in_immich", enabled=False))
     remember_owner(s, owner)

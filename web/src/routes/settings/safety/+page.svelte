@@ -69,7 +69,7 @@
 {#if failed.total}
   <h2 id="failed">Failed changes ({failed.total})</h2>
   <div class="card">
-    <p class="muted">Immich refused these, so the photos weren't changed. They aren't retried by themselves; Sort asks about its photos again.</p>
+    <p class="muted">Immich refused these, so the photos weren't changed. They aren't retried by themselves; Sort asks about its photos again. A tag that was added and then disappeared is under <a href="/settings/lost">Lost tags</a>.</p>
     <ul class="fails">
       {#each failed.items as w}
         <li>{w.kind === 'tag_add' ? 'Add' : 'Remove'} <strong>{w.tag_name ?? w.immich_tag_id}</strong> <span class="muted">· {fmtTime(w.created_at)}</span><br />{w.error_text}</li>

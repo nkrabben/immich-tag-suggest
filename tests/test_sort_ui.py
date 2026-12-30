@@ -587,3 +587,29 @@ def test_videos_are_marked(server, page, world, pg):  # noqa: F811
     page.locator(f"[data-asset='{a}']").get_by_role("img", name="Video").wait_for()
     page.goto(f"{server['base']}/review?tag={server['tag']}")
     page.locator(f"[data-asset='{s}']").get_by_role("img", name="Video").wait_for()
+
+
+def test_lost_tags(server, page, world):  # noqa: F811
+    from tagger.state import PendingWrite
+
+    page.set_viewport_size({"width": 390, "height": 844})
+    photos = sorted(world.truth)[:5]
+    with server["ctx"].sessions.begin() as s:  # added by the app once, and not on the photos
+        s.add_all(PendingWrite(kind="tag_add", immich_tag_id=world.tags["Place/Moon"], asset_id=a, status="applied") for a in photos)
+    page.goto(f"{server['base']}/settings")
+    page.get_by_role("link", name="Lost tags").click()
+    page.get_by_role("link", name="Place/Moon").click()
+    page.get_by_role("button", name="Put back on all 5").wait_for()
+    page.locator(f"[data-asset='{photos[0]}']").click()
+    page.locator(f"[data-asset='{photos[1]}']").click()
+    page.get_by_role("button", name="Put back on 2").wait_for()
+    if SHOTS:
+        page.wait_for_timeout(400)
+        page.screenshot(path=str(SHOTS / "lost.png"))
+    page.get_by_role("button", name="Meant to be gone").click()
+    page.get_by_text("2 photos won't be listed again").wait_for()
+    page.get_by_role("button", name="Put back on all 3").click()
+    page.get_by_text("Place/Moon queued for 3 photos (dry run)").wait_for()
+    page.get_by_text("Nothing is missing.").wait_for()
+    q = server["http"].get("/api/pending-writes").json()["items"]
+    assert {w["asset_id"] for w in q} == set(photos[2:]) and {w["kind"] for w in q} == {"tag_add"}

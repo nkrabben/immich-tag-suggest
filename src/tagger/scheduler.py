@@ -12,11 +12,14 @@ from sqlalchemy.orm import Session, sessionmaker
 from tzlocal import get_localzone
 
 from .runner import Runner, RunInProgress
+from .settle import EVERY, Follower
 from sqlalchemy import select
 
 from .state import TrackedTag, get_setting
 
 log = logging.getLogger(__name__)
+# It reports every job it starts, which is one every few seconds.
+logging.getLogger("apscheduler.executors.default").setLevel(logging.WARNING)
 JOB_ID = "scheduled-run"
 DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
 
@@ -114,7 +117,8 @@ def describe(expr: str) -> str:
 
 
 class Scheduler:
-    def __init__(self, runner: Runner, sessions: sessionmaker[Session]):
+    def __init__(self, runner: Runner, sessions: sessionmaker[Session], follower: Follower | None = None):
+        self.follower = follower
         self.runner = runner
         self.sessions = sessions
         self.sched = BackgroundScheduler(timezone=get_localzone())
@@ -126,6 +130,8 @@ class Scheduler:
             self.reschedule(expr, tz)
         except ValueError as e:
             log.error("schedule %r not usable, scheduled runs are off: %s", expr, e)
+        if self.follower:
+            self.sched.add_job(self.follower.fire, "interval", seconds=EVERY, id="follow-up", coalesce=True, max_instances=1)
         self.sched.start()
 
     def reschedule(self, expr: str, tz: str | None = None) -> None:

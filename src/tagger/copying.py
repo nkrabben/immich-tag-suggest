@@ -93,11 +93,12 @@ def copy(s: Session, db: ImmichDB, writer: Writer, owner: str, assets: Iterable[
     writes: list[PendingWrite] = []
     last: dict[str, int] = {}  # a removal waits for every tag added to the photo
     for tag, on in add.items():
-        ws = writer.request(s, "tag_add", tag, on, decision_ref=dict(last))
+        ws = writer.request(s, "tag_add", tag, on, decision_ref=dict(last), hold=True)
         writes += ws
         last.update({w.asset_id: w.id for w in ws})
     for tag, on in sorted(off.items()):
-        writes += writer.request(s, "tag_remove", tag, on, decision_ref=dict(last), allow_real_remove=True)
+        writes += writer.request(s, "tag_remove", tag, on, decision_ref=dict(last), allow_real_remove=True, hold=True)
+    writer.send(s, writes)
     log_writes(action, writes)
     for w in writes:
         if w.status != "failed":

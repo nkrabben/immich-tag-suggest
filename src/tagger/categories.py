@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 from .immich_db import ImmichDB, ImmichTag
 from .runner import Runner
 from .scorer import MIN_POSITIVES, l2_normalize
-from .state import ActionLog, PendingWrite, SortAnswer, TagKeep, get_setting, utcnow
+from .state import UNSENT, ActionLog, PendingWrite, SortAnswer, TagKeep, WriteCheck, get_setting, utcnow
 from .writes import Writer, new_tag, split_new_tag
 
 MAX_EXAMPLES = 300  # per tag; keeps loading and training quick
@@ -235,13 +235,17 @@ class Library:
 
 
 def links(s: Session, db: ImmichDB, owner: str, tags: Iterable[str]) -> set[tuple[str, str]]:
-    """(tag, asset) as it will be once the dry-run queue is applied."""
+    """(tag, asset) as it will be once everything decided so far has been sent."""
     # Queued new tags have no Immich id to look up yet.
     want = set(tags)
     out = set(db.tag_links(owner, [t for t in want if not split_new_tag(t)]))
+    # Sent, but not yet known to have lasted: if Immich just lost one, it is sent again (settle.py).
+    for kind, tag, asset in s.execute(select(WriteCheck.kind, WriteCheck.immich_tag_id, WriteCheck.asset_id)):
+        if tag in want:
+            (out.add if kind == "tag_add" else out.discard)((tag, asset))
     # In queue order: a tag can be added, taken off and added again before anything is sent.
     for kind, tag, asset in s.execute(select(PendingWrite.kind, PendingWrite.immich_tag_id, PendingWrite.asset_id).where(
-            PendingWrite.status == "queued").order_by(PendingWrite.id)):
+            PendingWrite.status.in_(UNSENT)).order_by(PendingWrite.id)):
         if tag in want:
             (out.add if kind == "tag_add" else out.discard)((tag, asset))
     return out
@@ -511,7 +515,7 @@ def mistakes(s: Session, db: ImmichDB, owner: str, cat: Category) -> list[Mistak
 
     settled = {(a, t) for a, t in s.execute(select(TagKeep.asset_id, TagKeep.immich_tag_id))}
     settled |= {(a, t) for a, t in s.execute(select(PendingWrite.asset_id, PendingWrite.immich_tag_id)
-                                             .where(PendingWrite.status == "queued"))}
+                                             .where(PendingWrite.status.in_(UNSENT)))}
     out = [Mistake(assets[k], single[assets[k]], [model.tags[j] for j in order[k] if j != has[k]][:TOP_N],
                    float(z[k, best[k]] - z[k, has[k]]))
            for k in np.flatnonzero((best != has) & sure & typical)
@@ -538,7 +542,7 @@ def settle(s: Session, db: ImmichDB, writer: Writer, owner: str, cat: Category, 
         log_writes(action, writes)
     bad = next((w for w in writes if w.status == "failed"), None)
     return {"action_id": action.id, "queued": sum(w.status == "queued" for w in writes),
-            "applied": sum(w.status == "applied" for w in writes), "error": bad.error_text if bad else None}
+            "applied": sum(w.status in ("applied", "waiting") for w in writes), "error": bad.error_text if bad else None}
 
 
 # ---- answers ------------------------------------------------------------------
@@ -595,14 +599,14 @@ def save(s: Session, writer: Writer, tags: dict[str, ImmichTag], cats: list[Cate
         first: dict[str, PendingWrite] = {}
         last: dict[str, int] = {}  # each added tag points to the one before, so a removal waits for all
         for tag in want:
-            ws = writer.request(s, "tag_add", tag, [a for a in mine if tag not in have[a]], decision_ref=dict(last))
+            ws = writer.request(s, "tag_add", tag, [a for a in mine if tag not in have[a]], decision_ref=dict(last), hold=True)
             writes += ws
             for w in ws:
                 first.setdefault(w.asset_id, w)
                 last[w.asset_id] = w.id
         for tag in sorted(set().union(*off.values())):
             writes += writer.request(s, "tag_remove", tag, [a for a in mine if tag in off[a]],
-                                     decision_ref=dict(last), allow_real_remove=True)
+                                     decision_ref=dict(last), allow_real_remove=True, hold=True)
         old = {a.asset_id: a for a in s.scalars(
             select(SortAnswer).where(SortAnswer.asset_id.in_(mine), SortAnswer.category_id == c.id))}
         for asset in mine:
@@ -614,6 +618,7 @@ def save(s: Session, writer: Writer, tags: dict[str, ImmichTag], cats: list[Cate
             a.write_id = first[asset].id if asset in first else None
             a.action_id, a.created_at = action.id, utcnow()
             s.add(a)
+    writer.send(s, writes)
     failed = [w for w in writes if w.status == "failed"]
     # Every category is answered now, except where Immich refused a tag.
     done = carrying - {w.asset_id for w in failed}
@@ -621,7 +626,7 @@ def save(s: Session, writer: Writer, tags: dict[str, ImmichTag], cats: list[Cate
     writes += freed
     log_writes(action, writes, tuple(nones))
     return {"action_id": action.id, "created": created,
-            "queued": sum(w.status == "queued" for w in writes), "applied": sum(w.status == "applied" for w in writes),
+            "queued": sum(w.status == "queued" for w in writes), "applied": sum(w.status in ("applied", "waiting") for w in writes),
             "failed": [{"asset_id": w.asset_id, "tag_id": w.immich_tag_id, "error": w.error_text} for w in failed],
             "untag_error": next((w.error_text for w in freed if w.status == "failed"), None)}
 
@@ -632,20 +637,21 @@ def still_tagged(s: Session, db: ImmichDB, owner: str, sc: Scope, lib: Library) 
     if not sc.untag:
         return []
     going = set(s.scalars(select(PendingWrite.asset_id).where(
-        PendingWrite.status == "queued", PendingWrite.kind == "tag_remove", PendingWrite.immich_tag_id == sc.untag)))
+        PendingWrite.status.in_(UNSENT), PendingWrite.kind == "tag_remove", PendingWrite.immich_tag_id == sc.untag)))
     left = {a for a, _ in lib.photos}
     return sorted(a for _, a in db.tag_links(owner, [sc.untag]) if a in sc.photos and a not in left and a not in going)
 
 
 def untag_done(s: Session, writer: Writer, tag: str, assets: list[str], cats: list[Category]) -> list[PendingWrite]:
-    """Remove the sorted tag. For tags still queued on a photo, the removal waits
-    until every one of them has been added."""
+    """Remove the sorted tag. For tags still queued on a photo, or added a moment
+    ago, the removal waits until every one of them is there to stay."""
     ours = {c.id for c in cats}
     options_ = {o for c in cats for o in c.options}
     want = set(assets)
     last: dict[str, int] = {}
-    for w in s.scalars(select(PendingWrite).where(PendingWrite.status == "queued", PendingWrite.kind == "tag_add")
-                       .order_by(PendingWrite.id)):
+    for w in s.scalars(select(PendingWrite).where(
+            PendingWrite.kind == "tag_add",
+            (PendingWrite.status == "queued") | PendingWrite.id.in_(select(WriteCheck.write_id))).order_by(PendingWrite.id)):
         new = split_new_tag(w.immich_tag_id)
         if w.asset_id in want and (w.immich_tag_id in options_ or (new and new[0] in ours)):
             w.decision_ref = last.get(w.asset_id)

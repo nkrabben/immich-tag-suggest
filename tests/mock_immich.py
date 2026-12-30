@@ -72,6 +72,11 @@ class MockImmich:
             self.tags[tid] = {"id": tid, "name": body["name"], "value": value, "parentId": body.get("parentId"),
                               "color": body.get("color")}
             return httpx.Response(201, json=self.tags[tid])
+        if p == "/api/tags/assets" and m == "PUT":
+            body = json.loads(req.content)
+            for t in body["tagIds"]:
+                self.tag_assets.setdefault(t, set()).update(a for a in body["assetIds"] if a not in self.locked_assets)
+            return httpx.Response(200, json={"count": len(body["assetIds"])})
         mt = re.fullmatch(r"/api/tags/([^/]+)", p)
         if mt and mt.group(1) in self.tags:
             tag = self.tags[mt.group(1)]

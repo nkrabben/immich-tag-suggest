@@ -4,6 +4,7 @@
     ['schedule', 'Schedule', 'When runs look for matches on their own'],
     ['suggestions', 'Suggestions', 'Photos to skip, tracking new tags'],
     ['safety', 'Dry run', 'Whether changes reach Immich, and what is queued'],
+    ['lost', 'Lost tags', 'Tags the app added that are gone from the photo'],
     ['connection', 'Connection and login', 'Immich, its database, and your password'],
     ['servers', 'Other Immich servers', 'Search their photos too, view-only']
   ];

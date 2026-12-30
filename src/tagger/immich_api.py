@@ -176,6 +176,13 @@ class ImmichAPI:
     def untag_assets(self, tag_id: str, asset_ids: list[str]) -> list[WriteResult]:
         return self._bulk("DELETE", tag_id, asset_ids)
 
+    def add_tags(self, tag_ids: list[str], asset_ids: list[str]) -> None:
+        """All tags on all photos, as one change to each photo. Immich answers with
+        a count only and skips what it may not touch: check what came of it."""
+        for a in asset_ids:
+            log.info("immich write: tag asset=%s tags=%s", a, ",".join(tag_ids))
+        self._request("PUT", "/api/tags/assets", write=True, json={"tagIds": tag_ids, "assetIds": asset_ids})
+
     def _bulk(self, method: str, tag_id: str, asset_ids: list[str]) -> list[WriteResult]:
         if not asset_ids:
             return []

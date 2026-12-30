@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from .immich_db import ImmichDB, Provider
 from .runner import Runner
+from .settle import Follower
 from .state import (
     ActionLog,
     DiscoveredTag,
@@ -134,8 +135,8 @@ def plan(s: Session, db: ImmichDB, owner: str, tag: str, parent: str | None, nam
 class Mover:
     """One move at a time, in a thread: thousands of photos take minutes."""
 
-    def __init__(self, sessions: sessionmaker[Session], provider: Provider, writer: Writer, runner: Runner):
-        self.sessions, self.provider, self.writer, self.runner = sessions, provider, writer, runner
+    def __init__(self, sessions: sessionmaker[Session], provider: Provider, writer: Writer, runner: Runner, follower: Follower):
+        self.sessions, self.provider, self.writer, self.runner, self.follower = sessions, provider, writer, runner, follower
         self.status: dict = {"state": "idle"}
 
     def start(self, owner: str, tag: str, parent: str | None, name: str, delete_old: bool, combine: list[str]) -> None:
@@ -188,6 +189,7 @@ class Mover:
         set_setting(s, "exclude_tags", [{**t, "name": name.get(t["id"], t["name"])} for t in ex])
 
     def _move(self, owner: str, p: Plan, delete_old: bool) -> dict:
+        self.follower.wait()  # removals decided earlier may be about these tags
         with self.sessions.begin() as s:
             self._close_undo(s)
             made = {p.tag: p.parent}
@@ -223,6 +225,7 @@ class Mover:
                 went |= {w.asset_id for w in adds if w.status != "failed"}
                 failed += len(bad)
                 self.status = {**self.status, "done": self.status["done"] + len(part)}
+        self.follower.wait()  # until the old tags are really off
         with self.sessions.begin() as s:
             self._hand_over(s, p)
         gone, error = self._delete(owner, p) if delete_old else (set(), None)

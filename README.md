@@ -245,6 +245,20 @@ left out of Mistakes and Similar shots. They still get suggestions and still tur
 up in Sort, with nothing preselected, marked ▶. A tag needs 3 photos, videos not
 counted, to learn from. Tags tracked before this get one full rescan.
 
+### Lost tags
+
+After a tag change, Immich (2.5 and later) writes the photo's tags to its sidecar file,
+reads the file back and replaces the photo's tags with what it read. A second
+change made in between can get lost, although Immich accepted it. So the app:
+
+- gives a photo all its new tags in one change, and removes a tag (such as `Inbox`)
+  only once that has settled: usually a few seconds, at most a minute
+- looks whether each change lasted, and sends it again if not, up to twice. After
+  that it is under Settings → Dry run → Failed changes
+
+**Settings → Lost tags** lists tags the app added at any time that are gone from the photo,
+to put back or to mark as meant to be gone.
+
 ### Copy tags
 
 Tags → **Copy tags between photos** puts one photo's tags on others. All your

@@ -49,6 +49,8 @@ TABLE_CANDIDATES = {
     "smart_search": ["smart_search"],
     "asset_file": ["asset_file", "asset_files"],
     "system_metadata": ["system_metadata"],
+    "asset_exif": ["asset_exif"],
+    "asset_job_status": ["asset_job_status"],
 }
 
 # Logical column → candidate physical names. First match wins.
@@ -73,11 +75,16 @@ COLUMN_CANDIDATES = {
     "smart_search": {"asset_id": ["assetId"], "embedding": ["embedding"]},
     "asset_file": {"asset_id": ["assetId"], "type": ["type"], "path": ["path"]},
     "system_metadata": {"key": ["key"], "value": ["value"]},
+    "asset_exif": {"asset_id": ["assetId"], "locked": ["lockedProperties"]},
+    "asset_job_status": {"asset_id": ["assetId"], "read_at": ["metadataExtractedAt"]},
 }
-OPTIONAL_TABLES = {"tag_closure", "system_metadata"}
+OPTIONAL_TABLES = {"tag_closure", "system_metadata", "asset_exif", "asset_job_status"}
 # Only used to check that two servers run the same CLIP model; type: to know videos.
 OPTIONAL_COLUMNS = {("asset", "checksum"), ("asset", "library_id"), ("asset", "type"),
-                    ("system_metadata", "key"), ("system_metadata", "value")}
+                    ("system_metadata", "key"), ("system_metadata", "value"),
+                    # To see when a tag change has settled (settle.py).
+                    ("asset_exif", "asset_id"), ("asset_exif", "locked"),
+                    ("asset_job_status", "asset_id"), ("asset_job_status", "read_at")}
 
 
 @dataclass
@@ -262,6 +269,30 @@ class ImmichDB:
         q = sql.SQL("SELECT {tag}::text, {asset}::text FROM {ta} WHERE {tag} = ANY(%(tags)s)").format(
             tag=s.c("tag_asset", "tag_id"), asset=s.c("tag_asset", "asset_id"), ta=s.t("tag_asset"))
         return self.conn.execute(q, {"tags": [uuid.UUID(t) for t in tag_ids]}).fetchall()
+
+    @property
+    def can_settle(self) -> bool:
+        """Whether this Immich shows when it is done with a photo's file."""
+        c = self.s.cols
+        return len(c.get("asset_exif", ())) == 2 and len(c.get("asset_job_status", ())) == 2
+
+    def settle_state(self, asset_ids: Iterable[str]) -> dict[str, tuple[str | None, bool]]:
+        """asset -> (when Immich last read its file, whether a tag change still has to be written to it)."""
+        s = self.s
+        q = sql.SQL("""SELECT a.{id}::text, j.{read}::text, COALESCE('tags' = ANY(e.{locked}::text[]), false)
+                         FROM {asset} a LEFT JOIN {j} j ON j.{jid} = a.{id} LEFT JOIN {e} e ON e.{eid} = a.{id}
+                        WHERE a.{id} = ANY(%(ids)s)""").format(
+            id=s.c("asset", "id"), asset=s.t("asset"), j=s.t("asset_job_status"), e=s.t("asset_exif"),
+            read=s.c("asset_job_status", "read_at"), jid=s.c("asset_job_status", "asset_id"),
+            locked=s.c("asset_exif", "locked"), eid=s.c("asset_exif", "asset_id"))
+        return {a: (at, busy) for a, at, busy in self.conn.execute(q, {"ids": [uuid.UUID(a) for a in asset_ids]})}
+
+    def links_among(self, tag_ids: Iterable[str], asset_ids: Iterable[str]) -> set[tuple[str, str]]:
+        """Which of these (tag, asset) pairs exist, whatever state the photo is in."""
+        s = self.s
+        q = sql.SQL("SELECT {tag}::text, {asset}::text FROM {ta} WHERE {tag} = ANY(%(t)s) AND {asset} = ANY(%(a)s)").format(
+            tag=s.c("tag_asset", "tag_id"), asset=s.c("tag_asset", "asset_id"), ta=s.t("tag_asset"))
+        return set(self.conn.execute(q, {"t": [uuid.UUID(t) for t in tag_ids], "a": [uuid.UUID(a) for a in asset_ids]}))
 
     def unused_tags(self, owner_id: str) -> set[str]:
         """The owner's tags that are on no photo at all, and have none inside

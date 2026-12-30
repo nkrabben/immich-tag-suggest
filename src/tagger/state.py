@@ -125,9 +125,38 @@ class PendingWrite(Base):
     # For that tag_add: the one before it, and so on. Set only by Sort, Mistakes and Copy tags.
     decision_ref: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    # queued (dry run)|waiting (a removal, until earlier changes to the photo have
+    # settled: settle.py)|applied|failed|discarded
     status: Mapped[str] = mapped_column(String, default="queued")
     applied_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     error_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+UNSENT = ("queued", "waiting")  # decided, but Immich doesn't know yet
+
+
+class WriteCheck(Base):
+    """A change Immich accepted, until it is known to have lasted (settle.py)."""
+
+    __tablename__ = "write_check"
+    write_id: Mapped[int] = mapped_column(primary_key=True, autoincrement=False)  # pending_write.id
+    kind: Mapped[str] = mapped_column(String)
+    immich_tag_id: Mapped[str] = mapped_column(String)
+    asset_id: Mapped[str] = mapped_column(String, index=True)
+    # When Immich had last read the photo's file, just before this was sent.
+    baseline: Mapped[str | None] = mapped_column(String, nullable=True)
+    sent_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    tries: Mapped[int] = mapped_column(Integer, default=0)  # times sent again
+
+
+class LostOk(Base):
+    """Lost tags: the user says this tag is meant to be gone."""
+
+    __tablename__ = "lost_ok"
+    __table_args__ = (UniqueConstraint("asset_id", "immich_tag_id"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    asset_id: Mapped[str] = mapped_column(String)
+    immich_tag_id: Mapped[str] = mapped_column(String)
 
 
 class ActionLog(Base):

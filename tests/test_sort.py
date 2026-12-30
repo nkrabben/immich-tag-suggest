@@ -340,7 +340,7 @@ def test_change_a_tag_already_set_live(sc, sw, half_done):
     undo(save(choices={place: [city], subject: []}))  # without edit, the tag set stays
     assert did() == []
     r = save(choices={place: [city], subject: [dog]}, edit={place: [beach]})
-    assert r["applied"] == 3 and did() == [("PUT", city), ("DELETE", beach), ("PUT", dog)]
+    assert r["applied"] == 3 and did() == [("PUT", city), ("PUT", dog), ("DELETE", beach)]  # tags go on before any comes off
     undo(r)
     assert has() == {beach} and did()[3:] == [("DELETE", dog), ("PUT", beach), ("DELETE", city)]
     r = save(choices={place: [], subject: []}, edit={place: [beach]})  # take it off

@@ -7,7 +7,7 @@ from datetime import timedelta
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
-from .state import ActionLog, Decision, PendingWrite, SimilarOk, SortAnswer, Suggestion, TagKeep, TrackedTag, utcnow
+from .state import UNSENT, ActionLog, Decision, PendingWrite, SimilarOk, SortAnswer, Suggestion, TagKeep, TrackedTag, utcnow
 from .writes import Writer
 
 UNDO_WINDOW = timedelta(seconds=30)
@@ -60,7 +60,7 @@ def decide(s: Session, writer: Writer, ids: list[int], decision: str) -> dict:
         "action_id": action.id,
         "decided": len(sugg),
         "queued": sum(w.status == "queued" for w in writes),
-        "applied": sum(w.status == "applied" for w in writes),
+        "applied": sum(w.status in ("applied", "waiting") for w in writes),
         "failed": [{"asset_id": w.asset_id, "error": w.error_text} for w in failed],
     }
 
@@ -95,7 +95,7 @@ def undo(s: Session, writer: Writer, action_id: int | None = None) -> dict:
         pw = s.get(PendingWrite, w["pending_write_id"])
         if pw is None:
             continue
-        if pw.status == "queued":
+        if pw.status in UNSENT:
             pw.status = "discarded"  # never sent, just drop it
             reverted += 1
         elif pw.status == "applied" and (pw.error_text or "").startswith("noop"):

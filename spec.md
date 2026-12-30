@@ -697,3 +697,16 @@ fixture embeddings), Playwright smoke test for Review.
 - Still candidates for suggestions, still sorted, copied, moved and counted in coverage.
 - Setting `without_videos`: tracked tags that had their one full pass after this
   change. `remote_video`: videos on other servers as of the last run, for the mark in Review.
+
+## Lost changes (settle.py, 2026-12-29)
+- From reading Immich 4.0.0's source: tag change → SidecarWrite → AssetExtractMetadata →
+  replaceAssetTags from the file. A change between reading and unlocking is overwritten.
+- Settled = `asset_job_status.metadataExtractedAt` moved on since the change was sent and
+  `asset_exif.lockedProperties` has no `tags`. Without these columns nothing is followed up.
+- `write_check`: one row per accepted change until it has settled and is seen in the database.
+  Gone: sent again, twice at most, then the pending_write becomes failed. Checked for 15 min at most.
+- pending_write status `waiting`: a removal held for at most 60 s behind an open check on its photo.
+  Dry run turned on meanwhile makes it `queued`.
+- Several tags for one photo go through PUT /api/tags/assets. It returns a count only, so the
+  database says what came of it; what is missing is sent tag by tag to get the reason.
+- Lost tags page: applied tag_adds with no later write for the pair and no link now. `lost_ok` = dismissed.
