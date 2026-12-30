@@ -2,12 +2,25 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
 
-from .state import UNSENT, ActionLog, Decision, PendingWrite, SimilarOk, SortAnswer, Suggestion, TagKeep, TrackedTag, utcnow
+from .state import (
+    UNSENT,
+    ActionLog,
+    Decision,
+    EmbeddedAsset,
+    PendingWrite,
+    SimilarOk,
+    SortAnswer,
+    Suggestion,
+    TagKeep,
+    TrackedTag,
+    get_setting,
+    utcnow,
+)
 from .writes import Writer
 
 UNDO_WINDOW = timedelta(seconds=30)
@@ -65,6 +78,58 @@ def decide(s: Session, writer: Writer, ids: list[int], decision: str) -> dict:
     }
 
 
+def clear(s: Session, writer: Writer, tag_id: int | None = None) -> dict:
+    """Empty the review list, of one tag or all, without deciding anything:
+    nothing is learned from it. The caller holds the run lock."""
+    scope = [Suggestion.status == "pending"]
+    if tag_id is not None:
+        scope.append(Suggestion.tracked_tag_id == tag_id)
+    rows = s.execute(select(Suggestion.id, Suggestion.tracked_tag_id, Suggestion.asset_id,
+                            Suggestion.mirrored & Suggestion.writable).where(*scope)).all()
+    if not rows:
+        return {"cleared": 0}
+    log: list[dict] = []
+
+    # A tag that hit its limit looks at its old photos again on every run, which
+    # would bring these straight back. Go on from the photos known now; a full
+    # rescan, or the tag growing enough, still looks at everything.
+    newest = s.scalar(select(func.max(EmbeddedAsset.first_seen_at)))
+    mirrored: dict[int, dict[str, int]] = {}
+    for sid, tid, asset, shown in rows:
+        if shown:
+            mirrored.setdefault(tid, {})[asset] = sid
+    for tid in sorted({r[1] for r in rows}):
+        tag = s.get(TrackedTag, tid)
+        assert tag is not None
+        seen = tag.last_scored_seen_at
+        log.append({"tag": tid, "seen": seen.isoformat() if seen else None, "base": tag.positives_at_full})
+        tag.last_scored_seen_at = newest
+        tag.positives_at_full = max(tag.positives_at_full or 0, tag.positive_count)
+
+    s.execute(update(Suggestion).where(*scope).values(status="expired", mirrored=False))
+
+    for tid, ids in mirrored.items():
+        # Photos deleted or handed over since would make the writer refuse them all.
+        owners, me = writer.owner_lookup(list(ids)), get_setting(s, "tag_owner_id")
+        own = [a for a in ids if owners.get(a) == me]
+        if own:
+            tag = s.get(TrackedTag, tid)
+            log += [{"pending_write_id": w.id, "kind": w.kind, "immich_tag_id": w.immich_tag_id,
+                     "asset_id": w.asset_id, "suggestion_id": ids[w.asset_id]}
+                    for w in writer.request(s, "tag_remove", writer.suggested_tag_id(s, tag), own)]
+
+    s.add(ActionLog(suggestion_ids=[r[0] for r in rows], decision="clear", writes_performed=log))
+    return {"cleared": len(rows)}
+
+
+def _unclear(s: Session, ids: list[int]) -> int:
+    n = 0
+    for i in range(0, len(ids), 5000):  # SQLite limits the values in one query
+        n += s.execute(update(Suggestion).where(Suggestion.id.in_(ids[i : i + 5000]), Suggestion.status == "expired")
+                       .values(status="pending")).rowcount
+    return n
+
+
 def undo(s: Session, writer: Writer, action_id: int | None = None) -> dict:
     """Undo the most recent action, only within UNDO_WINDOW of it. action_id:
     only if that is still the most recent one."""
@@ -72,7 +137,11 @@ def undo(s: Session, writer: Writer, action_id: int | None = None) -> dict:
     if action is None or action_id not in (None, action.id) or action.undone or utcnow() - action.created_at > UNDO_WINDOW:
         raise UndoUnavailable("nothing to undo (only the last action, within 30 s)")
 
-    sugg = list(s.scalars(select(Suggestion).where(Suggestion.id.in_(action.suggestion_ids))))
+    if action.decision == "clear":
+        undone, sugg = _unclear(s, action.suggestion_ids), []
+    else:
+        sugg = list(s.scalars(select(Suggestion).where(Suggestion.id.in_(action.suggestion_ids))))
+        undone = len(sugg)
     for sg in sugg:
         s.execute(
             delete(Decision).where(
@@ -92,6 +161,12 @@ def undo(s: Session, writer: Writer, action_id: int | None = None) -> dict:
         if "none" in w:  # Sort: the "none fits" answer this action replaced
             s.add(SortAnswer(asset_id=w["asset_id"], category_id=w["none"], action_id=w["action_id"]))
             continue
+        if "seen" in w:  # Clear: which photos the tag had looked at
+            tag = s.get(TrackedTag, w["tag"])
+            if tag:
+                tag.last_scored_seen_at = datetime.fromisoformat(w["seen"]) if w["seen"] else None
+                tag.positives_at_full = w["base"]
+            continue
         pw = s.get(PendingWrite, w["pending_write_id"])
         if pw is None:
             continue
@@ -109,8 +184,10 @@ def undo(s: Session, writer: Writer, action_id: int | None = None) -> dict:
         # failed: nothing reached Immich, nothing to revert
         if pw.kind == "tag_remove":
             # We removed the /suggested mirror; it's back (or queued back) now.
+            if "suggestion_id" in w:
+                s.execute(update(Suggestion).where(Suggestion.id == w["suggestion_id"]).values(mirrored=True))
             for sg in sugg:
                 if sg.asset_id == pw.asset_id:
                     sg.mirrored = True
     action.undone = True
-    return {"undone": len(sugg), "writes_reverted": reverted}
+    return {"undone": undone, "writes_reverted": reverted}

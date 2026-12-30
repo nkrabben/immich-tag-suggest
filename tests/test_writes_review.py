@@ -1,5 +1,6 @@
 """Write path against the mocked Immich API (spec Phase 4)."""
 
+import time
 from datetime import timedelta
 
 import pytest
@@ -196,3 +197,36 @@ def test_placeholder_suggested_tag_created_on_apply(sessions, writer, mock, worl
         t = s.scalar(select(TrackedTag))
         assert t.suggested_tag_id and mock.tags[t.suggested_tag_id]["value"] == "Animals/Dog/suggested"
     assert [w[0] for w in mock.writes] == ["POST", "PUT"]
+
+
+def test_clear_removes_suggested_and_undo_puts_it_back(sessions, writer, mock, owners, world):
+    set_dry(sessions, False)
+    gone = world["own"][0]
+    del owners.map[gone]  # deleted in Immich since: must not block the others
+    with sessions.begin() as s:
+        assert review.clear(s, writer) == {"cleared": 5}
+    assert mock.tag_assets[world["sug"]] == {gone} and not mock.tag_assets.get(world["tag"])
+    with sessions.begin() as s:
+        assert {sg.status for sg in s.scalars(select(Suggestion))} == {"expired"}
+        assert review.undo(s, writer)["undone"] == 5
+    assert mock.tag_assets[world["sug"]] == set(world["own"])
+    with sessions() as s:
+        assert {sg.status for sg in s.scalars(select(Suggestion))} == {"pending"}
+        assert {sg.asset_id for sg in s.scalars(select(Suggestion)) if sg.mirrored} == set(world["own"][1:])
+
+
+def test_clear_one_tag_only_and_40000_quickly(sessions, writer, world):
+    with sessions.begin() as s:
+        t = TrackedTag(immich_tag_id="big", name="Big")
+        s.add(t)
+        s.flush()
+        big = t.id
+        s.add_all(Suggestion(tracked_tag_id=big, asset_id=f"a{i}", owner_id="x", writable=False, score=0.5)
+                  for i in range(40000))
+    t0 = time.monotonic()
+    with sessions.begin() as s:
+        assert review.clear(s, writer, big) == {"cleared": 40000}
+    with sessions.begin() as s:
+        assert len(list(s.scalars(select(Suggestion.id).where(Suggestion.status == "pending")))) == 5
+        assert review.undo(s, writer)["undone"] == 40000
+    assert time.monotonic() - t0 < 10

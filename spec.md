@@ -347,6 +347,9 @@ POST /api/suggestions/undo: undoes the most recent action only, and only
      within 30 seconds of it. Reverts the decisions and the Immich writes
      that action performed (removing a real tag only if this app added it
      in that action). Returns 409 if the window has passed.
+POST /api/suggestions/clear {tag_id|null}: pending → expired, no decisions. Moves
+     last_scored_seen_at to the newest known photo, or a capped tag would suggest
+     the same photos on its next run. Undoable like a decision. 409 during a run.
 GET  /api/pending-writes: dry-run queue
 POST /api/pending-writes/apply | /discard
 GET  /api/thumb/{assetId}?size=thumbnail|preview: served from Immich's

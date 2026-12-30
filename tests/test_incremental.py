@@ -13,7 +13,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
-from tagger import config, scheduler, state
+from tagger import config, review, scheduler, state
 from tagger.api.context import build
 from tagger.app import create_app
 from tagger.state import Decision, DiscoveredTag, EmbeddedAsset, PendingWrite, Suggestion, TrackedTag
@@ -626,3 +626,36 @@ def test_videos_are_never_examples_but_are_suggested(tracked, monkeypatch):
     make(dogs[2:])
     lv.run(full=True)
     assert "not counting" in lv.stat("Dog").error_text and "videos" in lv.stat("Dog").error_text
+
+
+# ---- clearing the review list -----------------------------------------------------
+
+def test_cleared_matches_stay_away_until_a_full_rescan(live):
+    live.app.track(("Dog", live.w.tags["Dog"]))
+    with live.app.sessions.begin() as s:
+        s.scalar(select(TrackedTag)).max_suggestions_per_run = 5
+    live.run()
+    live.run()  # over its limit: each run adds the next few
+    before = {p.asset_id for p in live.app.suggestions("Dog")}
+    assert live.stat("Dog").capped and len(before) == 10
+
+    with live.app.sessions.begin() as s:
+        mark = s.scalar(select(TrackedTag)).last_scored_seen_at
+        assert review.clear(s, live.app.runner.writer) == {"cleared": 10}
+    with live.app.sessions.begin() as s:
+        assert s.scalar(select(Decision.id)) is None
+        assert review.undo(s, live.app.runner.writer)["undone"] == 10
+        assert s.scalar(select(TrackedTag)).last_scored_seen_at == mark
+        assert {p.status for p in s.scalars(select(Suggestion))} == {"pending"}
+
+    with live.app.sessions.begin() as s:
+        review.clear(s, live.app.runner.writer)
+    live.run()
+    assert live.stat("Dog").scored == 0
+    new = live.new_asset(live.w.a, live.dog_like())
+    live.run()
+    with live.app.sessions() as s:
+        assert [p.asset_id for p in s.scalars(select(Suggestion).where(Suggestion.status == "pending"))] == [new]
+    live.run(full=True)
+    with live.app.sessions() as s:
+        assert before & {p.asset_id for p in s.scalars(select(Suggestion).where(Suggestion.status == "pending"))}

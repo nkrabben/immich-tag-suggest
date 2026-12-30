@@ -323,3 +323,16 @@ def test_2000_pending_pages_fast(ac, world):
             break
     assert n == 2000 and pages == 10
     assert time.monotonic() - t0 < 5
+
+
+def test_clear_waits_for_a_run(ac):
+    n = len(pending(ac))
+    ac.ctx.runner.lock.acquire()
+    try:
+        assert ac.post("/api/suggestions/clear", json={}).status_code == 409
+    finally:
+        ac.ctx.runner.lock.release()
+    assert ac.post("/api/suggestions/clear", json={"tag_id": ac.dog}).json() == {"cleared": n}
+    assert pending(ac) == [] and ac.get("/api/status").json()["pending_total"] == 0
+    assert ac.post("/api/suggestions/clear", json={}).json() == {"cleared": 0}
+    assert ac.mock.writes == []

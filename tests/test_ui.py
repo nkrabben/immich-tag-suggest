@@ -201,6 +201,23 @@ def test_phone_tabs_and_review_dock(server, phone):
     assert settle(server, 0)["rejected"] == 0
 
 
+def test_clear_all_and_undo(server, phone):
+    phone.goto(f"{server['base']}/review")
+    phone.locator(".tile").first.wait_for()
+    n = counts(server)["pending"]
+    phone.get_by_role("button", name="Clear all").click()
+    shot(phone, "clear")
+    assert phone.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    phone.get_by_role("button", name=f"Clear {n} for every tag").click()
+    phone.get_by_text("Nothing pending for this tag").wait_for()
+    assert counts(server)["pending"] == 0 and phone.locator(".tile").count() == 0
+    assert phone.get_by_role("button", name="Clear all").is_disabled()
+    shot(phone, "cleared")
+    phone.get_by_role("button", name="Undo").click()
+    phone.locator(".tile").first.wait_for()
+    assert counts(server)["pending"] == n
+
+
 def test_grid_never_crops_and_large_view_is_about_one_photo(server, phone):
     page = phone
     page.goto(f"{server['base']}/review?tag={server['tag']}")

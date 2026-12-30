@@ -23,6 +23,8 @@
   let cursor = $state(0); // keyboard focus index
   let fast = $state(false);
   let options = $state(false);
+  let clearing = $state(false); // the Clear all panel
+  let clearBusy = $state(false);
 
   // Display prefs, remembered per browser.
   let showScore = $state(localStorage.getItem('review.score') !== '0');
@@ -53,6 +55,8 @@
   const reviewed = $derived(counts.accepted + counts.rejected);
   const total = $derived(counts.pending + counts.accepted + counts.rejected);
   const current = $derived(items[cursor]);
+  const tag = $derived(tags.find((t) => t.id === tagId));
+  const allPending = $derived(tags.reduce((n, t) => n + t.pending, 0));
   // In the large view a decision is about the photo on screen, never the grid selection behind it.
   const targets = $derived(!fast && selected.size ? items.filter((i) => selected.has(i.id)) : current ? [current] : []);
   const acceptLabel = $derived(
@@ -61,7 +65,7 @@
 
   async function loadTags() {
     tags = (await api.get<Tag[]>('/api/tags')).filter((t) => t.status === 'active');
-    const want = Number(page.url.searchParams.get('tag'));
+    const want = tagId ?? Number(page.url.searchParams.get('tag')); // a reload stays on the same tag
     tagId = tags.find((t) => t.id === want)?.id ?? tags.find((t) => t.pending)?.id ?? tags[0]?.id ?? null;
   }
 
@@ -145,6 +149,22 @@
         snack = '';
         toast(`Couldn't save: ${e.message}`, 'error');
       });
+  }
+
+  async function clear(tag_id: number | null) {
+    clearBusy = true;
+    try {
+      const { cleared } = await enqueue(() => api.post<{ cleared: number }>('/api/suggestions/clear', { tag_id }));
+      clearing = false;
+      await loadTags();
+      await reset();
+      showSnack(`Cleared ${cleared.toLocaleString()} match${cleared === 1 ? '' : 'es'}`);
+      refreshStatus();
+    } catch (e: any) {
+      toast(e.message, 'error');
+    } finally {
+      clearBusy = false;
+    }
   }
 
   function restore(back: Item[]) {
@@ -328,7 +348,21 @@
   {/if}
   <button onclick={() => (fast = true)} disabled={!items.length} aria-label="Fast mode" title="One photo at a time (F)">Fast</button>
   <button aria-expanded={options} onclick={() => (options = !options)}>Options{owner !== 'all' ? ' •' : ''}</button>
+  <button aria-expanded={clearing} onclick={() => (clearing = !clearing)} disabled={!allPending}>Clear all</button>
 </div>
+{#if clearing}
+  <div class="card clear" role="group" aria-label="Clear all">
+    <p>Empties the list without a yes or no, so nothing is learned from it and no tags change. The next runs only look at
+      photos added since. To get matches from older photos again, start a full rescan under <a href="/runs">Runs</a>.</p>
+    <div class="row">
+      {#if tag?.pending}
+        <button disabled={clearBusy} onclick={() => clear(tag.id)}>Clear {tag.pending.toLocaleString()} for {tag.name}</button>
+      {/if}
+      <button disabled={clearBusy} onclick={() => clear(null)}>Clear {allPending.toLocaleString()} for every tag</button>
+      <button class="text" disabled={clearBusy} onclick={() => (clearing = false)}>Cancel</button>
+    </div>
+  </div>
+{/if}
 {#if options}
   <div class="card options">
     <label>Photos by
@@ -446,6 +480,8 @@
   .tools select { flex: 0 1 22rem; min-width: 0; }
   .tools button { flex: none; }
   .options { display: flex; flex-wrap: wrap; gap: .5rem 1.5rem; margin-bottom: .6rem; padding: .75rem 1rem; }
+  .clear { margin-bottom: .6rem; padding: .75rem 1rem; }
+  .clear p { margin: 0 0 .6rem; font-size: .9rem; }
   .options label { display: flex; align-items: center; gap: .5rem; min-height: 40px; }
   .progress { font-variant-numeric: tabular-nums; font-size: .85rem; margin: 0 0 .15rem; }
   .hint { font-size: .8rem; margin: 0 0 .5rem; display: flex; align-items: center; flex-wrap: wrap; gap: .25rem; }
@@ -523,7 +559,7 @@
     .snack { left: 50%; bottom: calc(var(--tabs) + .75rem); }
     .sentinel { padding-bottom: 8rem; } /* the dock never hides the last row */
   }
-  @media (max-width: 800px) { .tools select { flex: 1; } .hint.keys { display: none; } .hint.touch { display: flex; } }
+  @media (max-width: 800px) { .tools { flex-wrap: wrap; } .tools select { flex: 1 0 100%; } .hint.keys { display: none; } .hint.touch { display: flex; } }
   @media (hover: none) {
     kbd, .hint.keys { display: none; }
     .hint.touch { display: flex; }

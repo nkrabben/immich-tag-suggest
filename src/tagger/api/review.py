@@ -134,6 +134,26 @@ def decide(body: Decide, ctx: Ctx = Depends(get_ctx)) -> dict:
         raise HTTPException(502, f"Immich: {e}")
 
 
+class Clear(BaseModel):
+    tag_id: int | None = None  # None = every tag
+
+
+@router.post("/suggestions/clear")
+def clear(body: Clear, ctx: Ctx = Depends(get_ctx)) -> dict:
+    # A run would go on adding to the list, and move the tags' marks itself.
+    if not ctx.runner.lock.acquire(blocking=False):
+        raise HTTPException(409, "A run is in progress. Clear the list when it has finished.")
+    try:
+        with ctx.sessions.begin() as s:
+            return review.clear(s, ctx.writer, body.tag_id)
+    except SafetyError as e:
+        raise HTTPException(409, str(e))
+    except ImmichError as e:
+        raise HTTPException(502, f"Immich: {e}")
+    finally:
+        ctx.runner.lock.release()
+
+
 @router.post("/suggestions/undo")
 def undo(ctx: Ctx = Depends(get_ctx)) -> dict:
     try:

@@ -157,6 +157,14 @@ the app sets a hand-picked threshold back to auto.
 
 Settings (the gear) also holds runs and the dry-run queue.
 
+### Clearing the review list
+
+**Clear all** on the Review page empties the list, for one tag or for all of
+them. It counts as neither yes nor no, so nothing is learned from it and no tags
+change. Undo works for 30 seconds. Later runs only look at photos added since.
+The cleared photos can come back after a full rescan, or when a tag has grown by
+a quarter and all photos are looked at again.
+
 ### Sort
 
 Goes through every photo of yours that has one tag, say `Inbox`, and asks for
