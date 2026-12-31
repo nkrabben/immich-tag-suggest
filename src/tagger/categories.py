@@ -523,24 +523,29 @@ def mistakes(s: Session, db: ImmichDB, owner: str, cat: Category) -> list[Mistak
     return sorted(out, key=lambda m: (-m.lead, m.asset))
 
 
-def settle(s: Session, db: ImmichDB, writer: Writer, owner: str, cat: Category, asset: str, tag: str, to: str | None) -> dict:
-    """to=None: the tag is right, remember that. Otherwise swap it for `to`."""
+def settle(s: Session, db: ImmichDB, writer: Writer, owner: str, cat: Category, asset: str, tag: str,
+           remove: bool, add: list[str]) -> dict:
+    """Take the tag off, add others, both or neither. A tag that stays is right:
+    remember that."""
     if tag not in cat.options or (tag, asset) not in db.tag_links(owner, [tag]):
         raise SortError("The photo no longer has this tag. Reload the page.")
-    if to is not None and (to == tag or to not in cat.options):
+    if any(t == tag or t not in cat.options for t in add):
         raise SortError(f"That tag can't be chosen in {cat.name}")
-    action = ActionLog(suggestion_ids=[], decision="keep" if to is None else "change", writes_performed=[])
+    action = ActionLog(suggestion_ids=[], decision="change" if remove or add else "keep", writes_performed=[])
     s.add(action)
     s.flush()
     writes: list[PendingWrite] = []
-    if to is None:
-        if not s.scalar(select(TagKeep.id).where(TagKeep.asset_id == asset, TagKeep.immich_tag_id == tag)):
-            s.add(TagKeep(asset_id=asset, immich_tag_id=tag, action_id=action.id))
-    else:
-        writes = writer.request(s, "tag_add", to, [asset])
-        writes += writer.request(s, "tag_remove", tag, [asset], decision_ref=writes[0].id, allow_real_remove=True)
-        log_writes(action, writes)
+    ref: int | None = None  # each added tag points to the one before, so the removal waits for all
+    for t in dict.fromkeys(add):
+        writes += writer.request(s, "tag_add", t, [asset], decision_ref=ref, hold=True)
+        ref = writes[-1].id
+    if remove:
+        writes += writer.request(s, "tag_remove", tag, [asset], decision_ref=ref, allow_real_remove=True, hold=True)
+    writer.send(s, writes)
+    log_writes(action, writes)
     bad = next((w for w in writes if w.status == "failed"), None)
+    if not remove and not bad and not s.scalar(select(TagKeep.id).where(TagKeep.asset_id == asset, TagKeep.immich_tag_id == tag)):
+        s.add(TagKeep(asset_id=asset, immich_tag_id=tag, action_id=action.id))
     return {"action_id": action.id, "queued": sum(w.status == "queued" for w in writes),
             "applied": sum(w.status in ("applied", "waiting") for w in writes), "error": bad.error_text if bad else None}
 

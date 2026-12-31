@@ -442,8 +442,8 @@ docker-compose: service on Immich's network, a volume for /data
 Safety:
 - Never write SQL against Immich (enforced by the read-only role)
 - Never remove a real (non-/suggested) tag from a photo, except when the
-  user undoes their own accept within the undo window, or taps "Change to"
-  on that photo in Review → Mistakes, or changes a tag already set in Sort, or
+  user undoes their own accept within the undo window, or ticks "Remove"
+  for that photo in Review → Mistakes, or changes a tag already set in Sort, or
   ticks "Replace" in Copy tags (only tags the page showed as going), or
   finishes sorting it (the sorted tag only, and only once every new tag was
   added; can be turned off)
@@ -655,10 +655,11 @@ fixture embeddings), Playwright smoke test for Review.
   2026-12-26). Gaps use the same rule; Sort's own list still asks each category.
 - Mistakes: exact leave-one-out scores from the Sort model; flagged when another
   tag leads by the preselect margin and the photo is typical of it. tag_keep
-  remembers "Keep".
-- Safety rule widened: a real tag may also be removed by "Change to", for the one
-  photo tapped. The removal refers to its tag_add (decision_ref) and is sent only
-  if that one was applied.
+  remembers a tag the user kept. Removing the tag and adding others are separate
+  choices, nothing chosen in advance (user's request, 2026-12-30).
+- Safety rule widened: a real tag may also be removed here, for the one photo shown.
+  With tags to add, the removal refers to them (decision_ref) and is sent only if
+  all of them were applied.
 
 ## Copy tags (user's request, 2026-12-29)
 - Page /tags/copy, linked from Tags: a source photo, then any number of targets

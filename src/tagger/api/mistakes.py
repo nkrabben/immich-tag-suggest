@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from .. import categories
 from ..categories import SortError
@@ -61,7 +61,9 @@ class Settle(BaseModel):
     category: str
     asset_id: str
     tag_id: str  # the tag in question
-    to: str | None = None  # null = keep it
+    # Both required: a page from before an update must not count as "keep".
+    remove: bool
+    add: list[str] = Field(max_length=50)
 
 
 @router.post("/settle")
@@ -70,7 +72,7 @@ def settle(body: Settle, ctx: Ctx = Depends(get_ctx)) -> dict:
         with ctx.sessions.begin() as s, ctx.provider.db() as db:
             owner = ctx.tag_owner(s)
             cat = _category(s, db, owner, body.category)
-            r = categories.settle(s, db, ctx.writer, owner, cat, body.asset_id, body.tag_id, body.to)
+            r = categories.settle(s, db, ctx.writer, owner, cat, body.asset_id, body.tag_id, body.remove, body.add)
             counts = get_setting(s, "mistakes") or {}
             if counts.get(cat.id) and not r["error"]:
                 set_setting(s, "mistakes", {**counts, cat.id: counts[cat.id] - 1})

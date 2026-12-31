@@ -376,13 +376,26 @@ def test_mistakes(server, page, world):  # noqa: F811
     if SHOTS:
         page.wait_for_timeout(400)
         page.screenshot(path=str(SHOTS / "mistakes.png"))
-    page.get_by_role("button", name="Change to Beach").click()
+    act = page.locator(".bar .primary")
+    assert act.inner_text() == "Keep City"  # nothing chosen in advance
+    page.get_by_role("button", name="Add Beach").click()
+    assert act.inner_text() == "Keep City, add Beach"
+    page.get_by_role("button", name="Remove City").click()
+    assert act.inner_text() == "Change City to Beach"
+    if SHOTS:
+        page.screenshot(path=str(SHOTS / "mistakes-change.png"))
+    page.get_by_role("button", name="Add Beach").click()
+    assert act.inner_text() == "Remove City"
+    page.get_by_role("button", name="Add Beach").click()
+    act.click()
     page.wait_for_function(f"!document.querySelector('.photo img')?.src.includes('{world.wrong}')")
     q = server["http"].get("/api/pending-writes").json()["items"]
     assert sorted(w["kind"] for w in q) == ["tag_add", "tag_remove"]
     page.get_by_role("button", name="Undo").click()
     page.wait_for_function(f"document.querySelector('.photo img')?.src.includes('{world.wrong}')")
-    page.get_by_role("button", name="Keep City").click()
+    page.get_by_role("button", name="Remove City").wait_for()
+    assert act.inner_text() == "Keep City"
+    act.click()
     page.wait_for_function(f"!document.querySelector('.photo img')?.src.includes('{world.wrong}')")
     assert page.evaluate("document.documentElement.scrollWidth") <= 390
     page.goto(server["base"])

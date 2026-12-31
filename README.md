@@ -299,9 +299,10 @@ app doesn't delete them; each row opens the tag in Immich.
 
 Compares each tagged photo with the rest of its category, using a model that
 never saw that photo, and lists those that confidently look like another tag.
-**Keep** is remembered. **Change to** adds the new tag, then removes the old one,
-only once Immich has confirmed the new one. This and Undo are the only ways the
-app removes one of your own tags. Expect some of the finds to be fine as they are.
+For each photo you can take the tag off, add the suggested ones or others, both,
+or neither. A tag you keep is remembered as right and not asked about again;
+**Skip** decides nothing. When a tag is swapped, the old one goes only once Immich
+has confirmed the new ones. Expect some of the finds to be fine as they are.
 
 ## Auth
 

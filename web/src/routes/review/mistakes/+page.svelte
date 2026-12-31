@@ -16,7 +16,9 @@
   let cats = $state<Option[] | null>(null);
   let err = $state('');
   let saving = $state(false);
-  let to = $state('');
+  let remove = $state(false);
+  let add = $state<string[]>([]);
+  let extra = $state<string[]>([]); // chosen from the full list, shown next to the best guesses
   let last = $state<{ action: number; item: Item } | null>(null);
   let undoTimer: ReturnType<typeof setTimeout>;
   let gone = false;
@@ -24,12 +26,36 @@
   const cur = $derived(items[0]);
   const busy = $derived(!cats || checked < cats.length);
   const name = (it: Item, id: string) => it.category.options.find((o) => o.id === id)?.name ?? '';
-  const others = $derived(cur ? cur.category.options.filter((o) => o.id !== cur.tag_id && !cur.top.includes(o.id)) : []);
+  const others = $derived(cur ? cur.category.options.filter((o) => o.id !== cur.tag_id && !cur.top.includes(o.id) && !extra.includes(o.id)) : []);
 
-  // The change on offer starts as the best guess for each new photo.
-  $effect(() => {
-    to = cur?.top[0] ?? '';
+  // Says what the button will do.
+  const outcome = $derived.by(() => {
+    if (!cur) return '';
+    const now = name(cur, cur.tag_id);
+    const added = add.map((t) => name(cur, t)).join(', ');
+    if (remove) return added ? `Change ${now} to ${added}` : `Remove ${now}`;
+    return added ? `Keep ${now}, add ${added}` : `Keep ${now}`;
   });
+
+  // Nothing is chosen in advance.
+  $effect(() => {
+    void cur;
+    remove = false;
+    add = [];
+    extra = [];
+  });
+
+  function toggle(t: string) {
+    add = add.includes(t) ? add.filter((x) => x !== t) : [...add, t];
+  }
+
+  function pickOther(e: Event & { currentTarget: HTMLSelectElement }) {
+    const t = e.currentTarget.value;
+    e.currentTarget.value = '';
+    if (!t) return;
+    extra = [...extra, t];
+    add = [...add, t];
+  }
 
   async function load() {
     items = [];
@@ -52,13 +78,13 @@
     }
   }
 
-  async function settle(target: string | null) {
+  async function settle() {
     if (!cur || saving) return;
     saving = true;
     const item = cur;
     try {
-      const r = await api.post<any>('/api/mistakes/settle', { category: item.category.id, asset_id: item.asset_id, tag_id: item.tag_id, to: target });
-      if (r.error) toast(`Nothing removed. Immich said: ${r.error}`, 'error');
+      const r = await api.post<any>('/api/mistakes/settle', { category: item.category.id, asset_id: item.asset_id, tag_id: item.tag_id, remove, add });
+      if (r.error) toast(`Not everything was changed. Immich said: ${r.error}`, 'error');
       items = items.filter((i) => i !== item);
       left--;
       last = { action: r.action_id, item };
@@ -118,25 +144,30 @@
     <div class="photo"><Photo thumb={cur.thumb} /></div>
     <div>
       <p class="say">Tagged <strong>{name(cur, cur.tag_id)}</strong> in {cur.category.name},<br />but looks more like <strong>{name(cur, cur.top[0])}</strong>.</p>
-      <h2>Change it to</h2>
+      <h2>Remove</h2>
       <div class="chips">
-        {#each cur.top as t (t)}
-          <button class={['chip', { on: to === t }]} aria-pressed={to === t} onclick={() => (to = t)}>{name(cur, t)}</button>
+        <button class={['chip', 'off', { on: remove }]} aria-pressed={remove} aria-label="Remove {name(cur, cur.tag_id)}" disabled={saving}
+          onclick={() => (remove = !remove)}>{remove ? '✕ ' : ''}{name(cur, cur.tag_id)}</button>
+      </div>
+      <h2>Add</h2>
+      <div class="chips">
+        {#each [...cur.top, ...extra] as t (t)}
+          <button class={['chip', { on: add.includes(t) }]} aria-pressed={add.includes(t)} aria-label="Add {name(cur, t)}" disabled={saving}
+            onclick={() => toggle(t)}>{add.includes(t) ? '✓ ' : ''}{name(cur, t)}</button>
         {/each}
         {#if others.length}
-          <select aria-label="Another tag" value={others.some((o) => o.id === to) ? to : ''} onchange={(e) => (to = e.currentTarget.value || cur.top[0])}>
+          <select aria-label="Add another tag" value="" disabled={saving} onchange={pickOther}>
             <option value="">Another…</option>
             {#each others as o (o.id)}<option value={o.id}>{o.name}</option>{/each}
           </select>
         {/if}
       </div>
-      <p class="row"><button class="text" onclick={skip} disabled={saving}>Not sure, skip</button>
-        <a class="muted small" href={cur.immich_url} target="_blank" rel="noopener">Open in Immich</a></p>
+      <p><a class="muted small" href={cur.immich_url} target="_blank" rel="noopener">Open in Immich</a></p>
     </div>
   </div>
   <div class="bar">
-    <button onclick={() => settle(null)} disabled={saving} title="Right as it is. Won't be asked again.">Keep {name(cur, cur.tag_id)}</button>
-    <button class="primary" onclick={() => settle(to)} disabled={saving || !to}>Change to {name(cur, to)}</button>
+    <button onclick={skip} disabled={saving} title="Not sure. It's asked again next time.">Skip</button>
+    <button class="primary" onclick={settle} disabled={saving} title={remove ? '' : `${name(cur, cur.tag_id)} is right. Won't be asked again.`}>{outcome}</button>
   </div>
   {#each items.slice(1, 3) as p (p.asset_id + p.tag_id)}<img hidden src="{p.thumb}?size=preview" alt="" />{/each}
 {:else if busy}
@@ -160,9 +191,9 @@
   .chips { display: flex; flex-wrap: wrap; gap: .4rem; }
   .chip { min-height: 42px; padding: .35rem 1rem; touch-action: manipulation; overflow-wrap: anywhere; }
   .chip.on { background: var(--primary); color: var(--primary-fg); border-color: var(--primary); font-weight: 600; }
-  .text { border: none; background: none; color: var(--primary); padding: .5rem .5rem .5rem 0; }
+  .chip.off.on { background: var(--bad); border-color: var(--bad); color: var(--card); text-decoration: line-through; }
   .bar {
-    position: fixed; z-index: 15; left: var(--sidebar); right: 0; bottom: 0; display: grid; grid-template-columns: 2fr 3fr; gap: .6rem;
+    position: fixed; z-index: 15; left: var(--sidebar); right: 0; bottom: 0; display: grid; grid-template-columns: 1fr 3fr; gap: .6rem;
     padding: .75rem 1rem; background: var(--card); border-top: 1px solid var(--border);
   }
   .bar button { min-height: 52px; border-radius: 14px; padding: .3rem .6rem; font-weight: 600; line-height: 1.2; overflow-wrap: anywhere; }

@@ -605,14 +605,26 @@ def test_mistakes_found_kept_and_changed(sc, sw, mislabelled):
     assert d["total"] <= 5  # hardly any of the 239 right ones
     assert sc.get("/api/status").json()["mistakes"] == d["total"]
 
-    settle = lambda to: sc.post("/api/mistakes/settle", json={"category": place, "asset_id": a, "tag_id": city, "to": to})  # noqa: E731
-    assert settle(city).status_code == 409 and settle(sw.tags["Subject/Dog"]).status_code == 409
-    r = settle(None).json()  # keep
+    def settle(remove, *add):
+        return sc.post("/api/mistakes/settle", json={"category": place, "asset_id": a, "tag_id": city, "remove": remove, "add": add})
+
+    assert settle(True, city).status_code == 409 and settle(True, sw.tags["Subject/Dog"]).status_code == 409
+    # A page from before "remove" and "add" existed must not count as keeping it.
+    assert sc.post("/api/mistakes/settle", json={"category": place, "asset_id": a, "tag_id": city, "to": beach}).status_code == 422
+    r = settle(False).json()  # keep
     assert a not in [i["asset_id"] for i in find()["items"]]
     sc.post("/api/sort/undo", json={"action_id": r["action_id"]})
     assert a in [i["asset_id"] for i in find()["items"]]
 
-    r = settle(beach).json()  # change, in dry run
+    # Only add, or only remove. Either way it isn't asked again, until undone.
+    for args, kinds in (((False, beach, sw.tags["Place/Home"]), ["tag_add", "tag_add"]), ((True,), ["tag_remove"])):
+        r = settle(*args).json()
+        assert [w["kind"] for w in sc.get("/api/pending-writes").json()["items"]] == kinds
+        assert a not in [i["asset_id"] for i in find()["items"]]
+        sc.post("/api/sort/undo", json={"action_id": r["action_id"]})
+        assert a in [i["asset_id"] for i in find()["items"]]
+
+    r = settle(True, beach).json()  # change, in dry run
     assert r["queued"] == 2 and sc.mock.writes == []
     assert a not in [i["asset_id"] for i in find()["items"]]
     sc.mock.tag_assets[city] = {a}
@@ -623,7 +635,7 @@ def test_mistakes_found_kept_and_changed(sc, sw, mislabelled):
 def test_change_never_loses_the_old_tag(sc, sw, mislabelled):
     a, city, beach = mislabelled
     sc.mock.tag_assets[city] = {a}
-    body = {"category": sw.tags["Place"], "asset_id": a, "tag_id": city, "to": beach}
+    body = {"category": sw.tags["Place"], "asset_id": a, "tag_id": city, "remove": True, "add": [beach]}
     # Queued, then the new tag turns out to be refused by Immich: the old one stays.
     sc.post("/api/mistakes/settle", json=body)
     sc.mock.locked_assets.add(a)
@@ -641,6 +653,13 @@ def test_change_never_loses_the_old_tag(sc, sw, mislabelled):
     assert sc.post("/api/sort/undo", json={"action_id": r["action_id"]}).status_code == 200
     assert [(m, p.split("/")[3]) for m, p, _ in sc.mock.writes] == [("PUT", city), ("DELETE", beach)]
     assert sc.mock.tag_assets == {city: {a}, beach: set()}
+    # Only remove, then only add.
+    home = sw.tags["Place/Home"]
+    sc.post("/api/mistakes/settle", json={**body, "add": []})
+    assert sc.mock.tag_assets[city] == set()
+    sc.mock.tag_assets[city] = {a}
+    r = sc.post("/api/mistakes/settle", json={**body, "remove": False, "add": [beach, home]}).json()
+    assert r["applied"] == 2 and all(sc.mock.tag_assets[t] == {a} for t in (city, beach, home))
 
 
 def test_empty_tags(sc, sw, pg):
