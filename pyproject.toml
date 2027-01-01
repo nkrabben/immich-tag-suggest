@@ -30,4 +30,12 @@ dev = [
     "pytest>=9.2.0",
     "pytest-playwright>=0.10.0",
     "respx>=0.23.1",
+    "ruff>=0.17.8",
 ]
+
+[tool.ruff]
+line-length = 140
+
+[tool.ruff.lint]
+# Mistakes only (unused or undefined names, broken syntax); layout is by hand.
+select = ["F", "E9"]
