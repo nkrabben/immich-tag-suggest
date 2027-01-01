@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { api } from '$lib/api';
+  import { api, PICK_MAX } from '$lib/api';
+  import Bar from '$lib/Bar.svelte';
   import PhotoGrid from '$lib/PhotoGrid.svelte';
   import { toast } from '$lib/stores.svelte';
 
@@ -30,8 +31,8 @@
     refused = '';
     try {
       let done = 0, queued = 0;
-      for (let i = 0; i < all.length; i += 200) {
-        const r = await api.post<any>(`/api/lost/${what}`, { tag_id: tag.id, asset_ids: all.slice(i, i + 200) });
+      for (let i = 0; i < all.length; i += PICK_MAX) {
+        const r = await api.post<any>(`/api/lost/${what}`, { tag_id: tag.id, asset_ids: all.slice(i, i + PICK_MAX) });
         done += r.restored ?? r.dismissed;
         queued += r.queued ?? 0;
         if (r.failed?.length) refused = r.failed[0].error;
@@ -61,10 +62,10 @@
 
 {#if cur}
   <PhotoGrid photos={cur.photos} videos={new Set(cur.videos)} bind:selected />
-  <div class="bar">
+  <Bar columns="1fr 1fr">
     <button disabled={busy} onclick={() => send('dismiss')}>Meant to be gone</button>
     <button class="primary" disabled={busy} onclick={() => send('restore')}>Put back on {selected.size ? '' : cur.photos.length === 1 ? '' : 'all '}{ids.length}</button>
-  </div>
+  </Bar>
 {:else if tags}
   {#if tags.length}
     <div class="card links">
@@ -78,6 +79,4 @@
 <style>
   .link { background: none; border: none; padding: 0; min-height: 44px; color: var(--primary); }
   .refused { border-color: var(--bad); overflow-wrap: anywhere; }
-  .bar { position: sticky; bottom: calc(4.5rem + env(safe-area-inset-bottom)); display: flex; gap: .5rem; padding: .6rem; background: var(--card); border: 1px solid var(--border); border-radius: 12px; }
-  .bar button { flex: 1; min-height: 48px; }
 </style>

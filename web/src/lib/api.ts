@@ -37,6 +37,9 @@ export const api = {
   del: <T>(p: string) => req<T>('DELETE', p)
 };
 
+/** Photos changed in one go, at most (PICK_MAX in categories.py). */
+export const PICK_MAX = 200;
+
 // ---- types (mirror src/tagger/api/*.py) ------------------------------------------
 
 export interface Banner { kind: 'error' | 'warning' | 'info'; id: string; message: string }

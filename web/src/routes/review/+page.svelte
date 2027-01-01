@@ -4,7 +4,9 @@
   import { goto } from '$app/navigation';
   import { api, ApiError, type Item, type Page, type Tag } from '$lib/api';
   import { app, refreshStatus, toast } from '$lib/stores.svelte';
+  import { Last } from '$lib/undo.svelte';
   import ReviewTabs from '$lib/ReviewTabs.svelte';
+  import Tile from '$lib/Tile.svelte';
 
   const PAGE = 200;
 
@@ -32,22 +34,12 @@
   $effect(() => localStorage.setItem('review.score', showScore ? '1' : '0'));
   $effect(() => localStorage.setItem('review.owner', showOwner ? '1' : '0'));
 
-  // Thumbnail aspect ratios, learned as images load (the API doesn't send sizes).
-  let ratios = $state<Record<string, number>>({});
-
   // Mutations go through one queue so "undo" always matches the server's
   // last action even when the user is faster than the network.
   let queue: Promise<unknown> = Promise.resolve();
   let history: { removed: Item[]; decision: string; tag: number | null }[] = [];
 
-  // The last decision, offered for undo while the server still allows it (30 s).
-  let snack = $state('');
-  let snackTimer: ReturnType<typeof setTimeout>;
-  function showSnack(text: string) {
-    snack = text;
-    clearTimeout(snackTimer);
-    snackTimer = setTimeout(() => (snack = ''), 29000);
-  }
+  const snack = new Last<string>(); // the last decision, offered for undo
 
   let gridEl = $state<HTMLElement>();
   let sentinel = $state<HTMLElement>();
@@ -133,7 +125,7 @@
     history.push(entry);
     if (items.length < 40) loadMore();
     const verb = decision === 'reject' ? 'Rejected' : ts.every((t) => !t.writable) ? 'Matched' : 'Accepted';
-    showSnack(`${verb} ${ts.length} photo${ts.length === 1 ? '' : 's'}`);
+    snack.set(`${verb} ${ts.length} photo${ts.length === 1 ? '' : 's'}`);
 
     enqueue(() => api.post<any>('/api/suggestions/decide', { ids: [...ids], decision }))
       .then((r) => {
@@ -146,7 +138,7 @@
         counts[decision === 'accept' ? 'accepted' : 'rejected'] -= ts.length;
         bumpPending(tag, ts.length);
         history = history.filter((h) => h !== entry);
-        snack = '';
+        snack.clear();
         toast(`Couldn't save: ${e.message}`, 'error');
       });
   }
@@ -158,7 +150,7 @@
       clearing = false;
       await loadTags();
       await reset();
-      showSnack(`Cleared ${cleared.toLocaleString()} match${cleared === 1 ? '' : 'es'}`);
+      snack.set(`Cleared ${cleared.toLocaleString()} match${cleared === 1 ? '' : 'es'}`);
       refreshStatus();
     } catch (e: any) {
       toast(e.message, 'error');
@@ -174,7 +166,7 @@
 
   function undo() {
     const last = history.at(-1);
-    snack = '';
+    snack.clear();
     enqueue(() => api.post<any>('/api/suggestions/undo'))
       .then(() => {
         if (last) {
@@ -387,28 +379,12 @@
   </p>
   <p class="muted hint touch">Tap photos to select them. Double-tap to view one large.</p>
 
-  <div class="grid" bind:this={gridEl} data-testid="grid">
+  <div class="photo-rows" bind:this={gridEl} data-testid="grid">
     {#each items as it, i (it.id)}
-      <button
-        class={["tile", { selected: selected.has(it.id), cursor: i === cursor }]}
-        style="--r: {ratios[it.asset_id] ?? 1.33}"
-        data-asset={it.asset_id}
-        onclick={(e) => click(e, i)}
-      >
-        <img
-          src={it.thumb}
-          alt=""
-          loading="lazy"
-          onload={(e) => {
-            const im = e.currentTarget as HTMLImageElement;
-            if (im.naturalHeight) ratios[it.asset_id] = im.naturalWidth / im.naturalHeight;
-          }}
-        />
-        {#if it.video}<span class="video-mark" role="img" aria-label="Video">▶</span>{/if}
+      <Tile asset={it.asset_id} thumb={it.thumb} selected={selected.has(it.id)} cursor={i === cursor} video={it.video} onclick={(e) => click(e, i)}>
         {#if showScore}<span class="badge score">{it.score.toFixed(2)}</span>{/if}
         {#if showOwner && !it.writable}<span class="badge owner">Owned by {it.owner_name}</span>{/if}
-        <span class="check" aria-hidden="true">✓</span>
-      </button>
+      </Tile>
     {/each}
   </div>
   <div bind:this={sentinel} class="sentinel">
@@ -439,9 +415,9 @@
     </div>
     {@render choice(acceptLabel)}
   </div>
-{:else if !fast && snack}
+{:else if !fast && snack.value}
   <div class="snack" role="status">
-    <span>{snack}</span>
+    <span>{snack.value}</span>
     <button class="text" onclick={undo}>Undo</button>
   </div>
 {/if}
@@ -453,7 +429,7 @@
       <span class="muted">{reviewed} of {total} reviewed · score {current.score.toFixed(3)}{current.video ? ' · video, preview image only' : ''}</span>
       {#if !current.writable}<span class="pill">Owned by {current.owner_name}</span>{/if}
       <div class="spacer"></div>
-      {#if snack}<button onclick={undo} title={snack}>Undo</button>{/if}
+      {#if snack.value}<button onclick={undo} title={snack.value}>Undo</button>{/if}
       {#if current.immich_url}<button onclick={() => open(current)}>Open in Immich <kbd>O</kbd></button>{/if}
       <button onclick={() => (fast = false)}>Close <kbd>Esc</kbd></button>
     </div>
@@ -505,28 +481,9 @@
   .choice .reject { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 45%, transparent); }
   .choice kbd { opacity: .7; font-weight: 400; }
   .empty { margin-top: 1rem; text-align: center; padding: 2rem; }
-  .grid { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 4px; --h: 180px; }
-  .grid::after { content: ''; flex-grow: 999999; } /* keep the last row from stretching */
-  /* Width and growth are both proportional to the photo's shape, so every tile in a row
-     ends up the same height with nothing cropped. --h is the minimum row height. */
-  .tile {
-    position: relative; flex: var(--r) 1 calc(var(--r) * var(--h)); min-width: 0; aspect-ratio: var(--r);
-    border-radius: 6px; overflow: hidden; background: var(--panel);
-    padding: 0; border: none; cursor: pointer; touch-action: manipulation;
-  }
-  .tile img { width: 100%; height: 100%; object-fit: cover; display: block; transition: transform .1s; }
-  .tile.selected img { transform: scale(.88); border-radius: 8px; }
-  .tile.selected { background: var(--primary-soft); }
-  .tile.cursor { outline: 3px solid var(--primary); outline-offset: -3px; }
   .badge { position: absolute; font-size: .72rem; padding: .05rem .4rem; border-radius: 6px; background: #000a; color: #fff; }
   .score { right: 4px; bottom: 4px; font-variant-numeric: tabular-nums; }
   .owner { left: 4px; bottom: 4px; max-width: calc(100% - 50px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .check {
-    position: absolute; top: 6px; left: 6px; width: 22px; height: 22px; border-radius: 50%;
-    background: #0006; color: transparent; border: 2px solid #fff; font-size: 13px; line-height: 18px; opacity: 0;
-  }
-  .tile:hover .check { opacity: 1; }
-  .tile.selected .check { opacity: 1; background: var(--primary); color: var(--primary-fg); border-color: var(--primary); }
   .sentinel { min-height: 60px; display: flex; justify-content: center; align-items: center; gap: .5rem; }
   .err { color: var(--bad); }
   .fast {
@@ -553,7 +510,6 @@
   .step.next { right: 0; }
   .step:disabled { visibility: hidden; }
   @media (max-width: 800px) {
-    .grid { --h: 110px; }
     .dock { left: 0; right: 0; bottom: var(--tabs); transform: none; width: auto; border-radius: 18px 18px 0 0; border-width: 1px 0 0;
       padding-bottom: .75rem; }
     .snack { left: 50%; bottom: calc(var(--tabs) + .75rem); }

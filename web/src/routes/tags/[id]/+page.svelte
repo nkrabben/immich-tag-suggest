@@ -3,6 +3,7 @@
   import { api, fmtTime, type Tag, type TreeTag } from '$lib/api';
   import { refreshStatus, toast } from '$lib/stores.svelte';
   import HowMatching from '$lib/HowMatching.svelte';
+  import Quality from '$lib/Quality.svelte';
   import MoveTag from '$lib/MoveTag.svelte';
 
   let tree = $state<TreeTag[] | null>(null);
@@ -60,7 +61,8 @@
 {:else if tag}
   <h1>{tag.short}</h1>
   <p class="muted sub">{tag.photo_count.toLocaleString()} photo{tag.photo_count === 1 ? '' : 's'}
-    {#if tag.photo_count || inside.length}· <a href="/tags/copy?tag={tag.id}">See them, or those without another tag</a>{/if}</p>
+    {#if tag.photo_count || inside.length}· <a href="/tags/copy?tag={tag.id}">See them, or those without another tag</a>{/if}
+    · <a href="/history?tag={tag.id}">Changes</a></p>
 
   {#if inside.length}
     <section>
@@ -116,12 +118,12 @@
           </select>
         </label>
         <label><span>Automatic threshold
-            {#if t.threshold == null && t.last_run?.threshold_used != null}<span class="muted num">{t.last_run.threshold_used.toFixed(2)}</span>{/if}</span>
+            {#if t.threshold == null && t.last_run?.threshold_used != null}<span class="muted num">{t.last_run.threshold_used.toFixed(3)}</span>{/if}</span>
           <input type="checkbox" checked={t.threshold == null}
             onchange={(e) => patch(t, { threshold: e.currentTarget.checked ? null : (t.last_run?.threshold_used ?? 0.5) })} /></label>
         {#if t.threshold != null}
-          <label><span>Threshold <span class="num">{t.threshold.toFixed(2)}</span></span>
-            <input type="range" min="0" max="1" step="0.01" value={t.threshold} onchange={(e) => patch(t, { threshold: Number(e.currentTarget.value) })} /></label>
+          <label><span>Threshold <span class="num">{t.threshold.toFixed(3)}</span></span>
+            <input type="range" min="0" max="1" step="0.005" value={t.threshold} onchange={(e) => patch(t, { threshold: Number(e.currentTarget.value) })} /></label>
         {/if}
         <label><span>Most suggestions per run</span>
           <input type="number" min="1" max="5000" value={t.max_suggestions_per_run}
@@ -134,6 +136,7 @@
         <dt>Would find</dt><dd>{t.last_run?.cv_recall == null ? '—' : `${Math.round(t.last_run.cv_recall * 100)}% of photos already tagged`}
           {#if t.last_run?.method}<span class="muted">({METHOD[t.last_run.method] ?? t.last_run.method})</span>{/if}</dd>
       </dl>
+      {#key `${t.id} ${t.method} ${t.threshold}`}<Quality tag={t} use={(threshold) => patch(t, { threshold })} />{/key}
       <div class="row">
         <a href="/api/tags/{t.id}/matches.csv" download>Export matches (CSV)</a>
         <div class="spacer"></div>

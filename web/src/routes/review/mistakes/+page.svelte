@@ -2,6 +2,8 @@
   import { onMount } from 'svelte';
   import { api } from '$lib/api';
   import { refreshStatus, toast } from '$lib/stores.svelte';
+  import Bar from '$lib/Bar.svelte';
+  import { Last } from '$lib/undo.svelte';
   import Photo from '$lib/Photo.svelte';
   import ReviewTabs from '$lib/ReviewTabs.svelte';
 
@@ -19,8 +21,7 @@
   let remove = $state(false);
   let add = $state<string[]>([]);
   let extra = $state<string[]>([]); // chosen from the full list, shown next to the best guesses
-  let last = $state<{ action: number; item: Item } | null>(null);
-  let undoTimer: ReturnType<typeof setTimeout>;
+  const last = new Last<{ action: number; item: Item }>();
   let gone = false;
 
   const cur = $derived(items[0]);
@@ -87,9 +88,7 @@
       if (r.error) toast(`Not everything was changed. Immich said: ${r.error}`, 'error');
       items = items.filter((i) => i !== item);
       left--;
-      last = { action: r.action_id, item };
-      clearTimeout(undoTimer);
-      undoTimer = setTimeout(() => (last = null), 29000); // the server allows 30 s
+      last.set({ action: r.action_id, item });
       refreshStatus();
     } catch (e: any) {
       toast(e.message, 'error');
@@ -105,9 +104,9 @@
   }
 
   async function undo() {
-    if (!last || saving) return;
-    const l = last;
-    last = null;
+    if (saving) return;
+    const l = last.take();
+    if (!l) return;
     saving = true;
     try {
       await api.post('/api/sort/undo', { action_id: l.action });
@@ -131,7 +130,7 @@
   <h1>Review</h1>
   <ReviewTabs on="mistakes" />
   <div class="spacer"></div>
-  {#if last}<button onclick={undo} disabled={saving}>Undo</button>{/if}
+  {#if last.value}<button onclick={undo} disabled={saving}>Undo</button>{/if}
 </div>
 <p class="muted small status" data-testid="found">
   {left} to check{#if busy && !err} · looking{cats ? ` (${checked} of ${cats.length} categories)` : ''}…{/if}
@@ -165,10 +164,10 @@
       <p><a class="muted small" href={cur.immich_url} target="_blank" rel="noopener">Open in Immich</a></p>
     </div>
   </div>
-  <div class="bar">
+  <Bar columns="1fr 3fr">
     <button onclick={skip} disabled={saving} title="Not sure. It's asked again next time.">Skip</button>
     <button class="primary" onclick={settle} disabled={saving} title={remove ? '' : `${name(cur, cur.tag_id)} is right. Won't be asked again.`}>{outcome}</button>
-  </div>
+  </Bar>
   {#each items.slice(1, 3) as p (p.asset_id + p.tag_id)}<img hidden src="{p.thumb}?size=preview" alt="" />{/each}
 {:else if busy}
   <p class="muted empty">Comparing each photo with the others in its category…</p>
@@ -192,14 +191,8 @@
   .chip { min-height: 42px; padding: .35rem 1rem; touch-action: manipulation; overflow-wrap: anywhere; }
   .chip.on { background: var(--primary); color: var(--primary-fg); border-color: var(--primary); font-weight: 600; }
   .chip.off.on { background: var(--bad); border-color: var(--bad); color: var(--card); text-decoration: line-through; }
-  .bar {
-    position: fixed; z-index: 15; left: var(--sidebar); right: 0; bottom: 0; display: grid; grid-template-columns: 1fr 3fr; gap: .6rem;
-    padding: .75rem 1rem; background: var(--card); border-top: 1px solid var(--border);
-  }
-  .bar button { min-height: 52px; border-radius: 14px; padding: .3rem .6rem; font-weight: 600; line-height: 1.2; overflow-wrap: anywhere; }
   @media (max-width: 800px) {
     .checker { grid-template-columns: minmax(0, 1fr); gap: .75rem; }
     .photo { height: 38vh; min-height: 180px; }
-    .bar { left: 0; bottom: var(--tabs); }
   }
 </style>

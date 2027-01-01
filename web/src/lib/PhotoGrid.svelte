@@ -1,6 +1,8 @@
 <script lang="ts">
   // Photos by day, any number selectable; a double tap shows one large.
   import type { Snippet } from 'svelte';
+  import Large from '$lib/Large.svelte';
+  import Tile from '$lib/Tile.svelte';
 
   let { photos, selected = $bindable(), caption, details, onpick, fixed = null, videos }: {
     photos: [string, string][]; // [asset id, day], newest first
@@ -16,7 +18,6 @@
 
   let shown = $state(STEP);
   let anchor = ''; // last photo tapped, for shift-click
-  let ratios = $state<Record<string, number>>({});
   let large = $state<string | null>(null);
   let sentinel = $state<HTMLElement>();
 
@@ -74,20 +75,14 @@
   {const all = $derived(allOn(d.day))}
   {#if onpick}<p class="day plain">{label(d.day)}</p>
   {:else}<button class={['day', { on: all }]} aria-pressed={all} onclick={() => toggleDay(d.day)}><span class="check" aria-hidden="true">✓</span>{label(d.day)}</button>{/if}
-  <div class="grid">
+  <div class="photo-rows">
     {#each d.ids as id, i (id)}
-      <div class="cell" style="--r: {ratios[id] ?? 1.33}">
-        <button class={['tile', { selected: selected.has(id), fixed: id === fixed }]} data-asset={id}
-          aria-pressed={onpick ? undefined : selected.has(id)} aria-label="Photo {d.start + i + 1}" onclick={(e) => tap(e, d.start + i)} ondblclick={() => (large = id)}>
-          <img src="/api/thumb/{id}" alt="" loading="lazy" onload={(e) => {
-            const im = e.currentTarget as HTMLImageElement;
-            if (im.naturalHeight) ratios[id] = im.naturalWidth / im.naturalHeight;
-          }} />
-          {#if videos?.has(id)}<span class="video-mark" role="img" aria-label="Video">▶</span>{/if}
-          {#if !onpick}<span class="check" aria-hidden="true">✓</span>{/if}
-        </button>
-        {#if caption}<button class="caption" aria-label="Tags of photo {d.start + i + 1}" onclick={() => (large = id)}>{@render caption(id)}</button>{/if}
-      </div>
+      <Tile asset={id} selected={selected.has(id)} fixed={id === fixed} pickable={!onpick} video={videos?.has(id)}
+        aria-label="Photo {d.start + i + 1}" onclick={(e) => tap(e, d.start + i)} ondblclick={() => (large = id)}>
+        {#snippet below()}
+          {#if caption}<button class="caption" aria-label="Tags of photo {d.start + i + 1}" onclick={() => (large = id)}>{@render caption(id)}</button>{/if}
+        {/snippet}
+      </Tile>
     {/each}
   </div>
 {/each}
@@ -95,37 +90,15 @@
 <div class="end"></div>
 
 {#if large}
-  <button class="large" aria-label="Close full screen" onclick={() => (large = null)}>
-    <img src="/api/thumb/{large}?size=preview" alt="" />
-    {#if details}<span class="details">{@render details(large)}</span>{/if}
-  </button>
+  <Large asset={large} onclose={() => (large = null)}>{#if details}{@render details(large)}{/if}</Large>
 {/if}
 
 <style>
   .loading { text-align: center; padding: 2rem; }
   .day { display: inline-flex; align-items: center; gap: .5rem; min-height: 44px; margin: .5rem 0 0; padding: 0 .6rem 0 0; border: none; background: none; font-weight: 600; touch-action: manipulation; }
   .plain { display: flex; }
-  .day .check { position: static; opacity: 1; border-color: var(--muted); background: none; }
+  .day .check { flex: none; border-color: var(--muted); background: none; }
   .day.on .check { background: var(--primary); color: var(--primary-fg); border-color: var(--primary); }
-  /* As in Review: rows of equal height, nothing cropped. */
-  .grid { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 4px; --h: 180px; }
-  .grid::after { content: ''; flex-grow: 999999; }
-  .cell { flex: var(--r) 1 calc(var(--r) * var(--h)); min-width: 0; }
-  .tile { display: block; position: relative; width: 100%; aspect-ratio: var(--r); border-radius: 6px; overflow: hidden;
-    background: var(--panel); padding: 0; border: none; cursor: pointer; touch-action: manipulation; }
-  .tile img { width: 100%; height: 100%; object-fit: cover; display: block; transition: transform .1s; }
-  .tile.selected { background: var(--primary-soft); }
-  .tile.selected img { transform: scale(.88); border-radius: 8px; }
-  .tile.fixed { outline: 3px solid var(--primary); outline-offset: -3px; }
-  .tile.fixed img { opacity: .6; }
-  .check { position: absolute; top: 6px; left: 6px; width: 22px; height: 22px; border-radius: 50%; background: #0006; color: transparent;
-    border: 2px solid #fff; font-size: 13px; line-height: 18px; text-align: center; opacity: 0; }
-  .tile:hover:not(.fixed) .check { opacity: 1; }
-  .tile.selected .check { opacity: 1; background: var(--primary); color: var(--primary-fg); border-color: var(--primary); }
   .caption { display: block; width: 100%; min-height: 40px; padding: .15rem .1rem .5rem; border: none; background: none; border-radius: 0; text-align: left; font-size: .75rem; line-height: 1.25; }
   .end { height: 6rem; } /* the bar never hides the last row */
-  .large { position: fixed; inset: 0; z-index: 50; display: flex; flex-direction: column; background: #000; border: none; border-radius: 0; padding: 0; cursor: zoom-out; }
-  .large img { width: 100%; flex: 1; min-height: 0; object-fit: contain; display: block; }
-  .details { flex: none; max-height: 40vh; overflow-y: auto; width: 100%; padding: .8rem 1rem calc(.8rem + env(safe-area-inset-bottom)); color: #fff; text-align: left; }
-  @media (max-width: 800px) { .grid { --h: 110px; } }
 </style>

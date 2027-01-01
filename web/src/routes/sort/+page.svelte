@@ -4,6 +4,8 @@
   import { page } from '$app/state';
   import { api } from '$lib/api';
   import { refreshStatus, toast } from '$lib/stores.svelte';
+  import Bar from '$lib/Bar.svelte';
+  import { Last } from '$lib/undo.svelte';
   import Photo from '$lib/Photo.svelte';
   import SortGrid from '$lib/SortGrid.svelte';
 
@@ -47,8 +49,7 @@
   let pinned = $state<string[]>([]); // its tags picked when it opened: listed first, so nothing moves while picking
   let q = $state('');
   let before: Record<string, Record<string, Choice>> = {}; // by parent: the choices its "None" replaced
-  let last = $state<{ action: number; unit: Unit | null; choice: Record<string, Choice>; editing: string[]; out: Set<string>; rest: number } | null>(null);
-  let undoTimer: ReturnType<typeof setTimeout>;
+  const last = new Last<{ action: number; unit: Unit | null; choice: Record<string, Choice>; editing: string[]; out: Set<string>; rest: number }>();
 
   const cur = $derived(items[0]);
   const done = (a: Answer) => a.tagged.length > 0 || a.none;
@@ -184,9 +185,7 @@
       const rest = unit.photos.filter((p) => keptOut.has(p.asset_id)).map((p) => ({ photos: [p], answers: p.answers, analysed: unit.analysed }));
       if (!grid) items.splice(1, 0, ...rest); // in the grid they just stay there
       gridEl?.remove(saved.map((p) => p.asset_id).filter((id) => !failed.has(id)));
-      last = { action: r.action_id, unit, choice: kept, editing: keptEditing, out: keptOut, rest: saved.length - failed.size };
-      clearTimeout(undoTimer);
-      undoTimer = setTimeout(() => (last = null), 29000); // the server allows 30 s
+      last.set({ action: r.action_id, unit, choice: kept, editing: keptEditing, out: keptOut, rest: saved.length - failed.size });
       if (r.untag_error) toast(`Saved, but Immich kept ${info?.tag} on it: ${r.untag_error}`, 'error');
       if (failed.size) {
         // Stay on what wasn't saved: moving on would look like it worked.
@@ -209,9 +208,9 @@
   }
 
   async function undo() {
-    if (!last || saving) return;
-    const l = last;
-    last = null;
+    if (saving) return;
+    const l = last.take();
+    if (!l) return;
     saving = true;
     try {
       await api.post('/api/sort/undo', { action_id: l.action });
@@ -240,9 +239,7 @@
       const r = await api.post<any>('/api/sort/untag');
       if (r.error) toast(`Immich kept it on ${r.failed} photo(s): ${r.error}`, 'error');
       info.still_tagged = r.failed;
-      last = { action: r.action_id, unit: null, choice: {}, editing: [], out: new Set(), rest: 0 };
-      clearTimeout(undoTimer);
-      undoTimer = setTimeout(() => (last = null), 29000);
+      last.set({ action: r.action_id, unit: null, choice: {}, editing: [], out: new Set(), rest: 0 });
       refreshStatus();
     } catch (e: any) {
       toast(e.message, 'error');
@@ -361,7 +358,7 @@
   <h1>Sort</h1>
   {#if info?.configured}<span class="muted" data-testid="left">{info.tag} · {left} of {info.total} left</span>{/if}
   <div class="spacer"></div>
-  {#if last}<button onclick={undo} disabled={saving}>Undo</button>{/if}
+  {#if last.value}<button onclick={undo} disabled={saving}>Undo</button>{/if}
   {#if gap}<a class="muted" href="/tags/{gap}">Back to tag</a>{:else}<a class="muted" href="/settings/sorting">Set up</a>{/if}
 </div>
 
@@ -484,12 +481,12 @@
       <a class="muted small" href={cur.photos[shown].immich_url} target="_blank" rel="noopener">Open in Immich</a>
     </div>
   </div>
-  <div class="bar">
+  <Bar>
     <button onclick={skip} disabled={saving}>{grid ? 'Back' : 'Skip'}</button>
     <button class="primary" onclick={save} disabled={saving || !within.length}>
       {cur.photos.length > 1 ? `Save ${within.length} photo${within.length === 1 ? '' : 's'}` : 'Save & next'}{#if missing.length}<span class="as-none">{missing.length} as None</span>{/if}
     </button>
-  </div>
+  </Bar>
   {#each items.slice(1, 3) as u (u.photos[0].asset_id)}<img hidden src="{u.photos[0].thumb}?size=preview" alt="" />{/each}
 {/if}
 
@@ -531,16 +528,10 @@
   .parent { display: flex; align-items: center; justify-content: space-between; gap: .6rem; margin-bottom: .75rem; padding: .4rem .4rem .4rem .8rem; background: var(--panel); border-radius: 12px; font-weight: 600; }
   .parent > span { min-width: 0; overflow-wrap: anywhere; }
   .parent .chip { flex: none; }
-  .bar {
-    position: fixed; z-index: 15; left: var(--sidebar); right: 0; bottom: 0; display: grid; grid-template-columns: 1fr 2fr; gap: .6rem;
-    padding: .75rem 1rem calc(.75rem + env(safe-area-inset-bottom)); background: var(--card); border-top: 1px solid var(--border);
-  }
-  .bar button { min-height: 52px; border-radius: 14px; font-size: 1.05rem; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .as-none { display: block; font-size: .75rem; font-weight: 400; }
   @media (max-width: 800px) {
     .sorter { grid-template-columns: minmax(0, 1fr); gap: .75rem; }
     .stage { position: static; }
     .photo { height: 36vh; min-height: 180px; }
-    .bar { left: 0; bottom: var(--tabs); padding-bottom: .75rem; }
   }
 </style>

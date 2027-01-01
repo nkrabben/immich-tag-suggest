@@ -47,13 +47,6 @@ def png(w: int, h: int, rgb: tuple[int, int, int]) -> bytes:
             + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
 
 
-@pytest.fixture(scope="session")
-def media(tmp_path_factory):
-    """Shared by all tests: the synthetic libraries are the same every time, and
-    writing thousands of files took most of each test's setup. Read-only."""
-    return tmp_path_factory.mktemp("media")
-
-
 @pytest.fixture
 def server(pg, world, tmp_path, media):
     for i, a in enumerate(world.lib.assets.values()):

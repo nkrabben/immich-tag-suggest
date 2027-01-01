@@ -1,15 +1,14 @@
 <script lang="ts">
   // Every photo still to sort, by day; pick any to tag together.
   import { onMount } from 'svelte';
-  import { api } from '$lib/api';
+  import { api, PICK_MAX } from '$lib/api';
+  import Bar from '$lib/Bar.svelte';
   import PhotoGrid from '$lib/PhotoGrid.svelte';
 
   type All = { configured: boolean; tag: string; total: number; left: number; still_tagged: number; photos: [string, string][]; videos: string[] };
   let { query, busy, onload, ontag }: {
     query: string; busy: boolean; onload: (a: All) => void; ontag: (ids: string[]) => void;
   } = $props();
-
-  const MAX = 200; // the server's limit for one go
 
   let photos = $state.raw<[string, string][]>([]); // [asset id, day], newest first
   let selected = $state.raw(new Set<string>());
@@ -55,22 +54,16 @@
 {/if}
 
 {#if selected.size}
-  <div class="bar">
+  <Bar>
     <button onclick={() => (selected = new Set())} disabled={busy}>Clear</button>
-    <button class="primary" disabled={busy || selected.size > MAX} onclick={() => ontag(photos.map((p) => p[0]).filter((id) => selected.has(id)))}>
-      {selected.size > MAX ? `${selected.size} picked: up to ${MAX} at a time` : busy ? 'Looking…' : `Tag ${selected.size} photo${selected.size === 1 ? '' : 's'}`}
+    <button class="primary" disabled={busy || selected.size > PICK_MAX} onclick={() => ontag(photos.map((p) => p[0]).filter((id) => selected.has(id)))}>
+      {selected.size > PICK_MAX ? `${selected.size} picked: up to ${PICK_MAX} at a time` : busy ? 'Looking…' : `Tag ${selected.size} photo${selected.size === 1 ? '' : 's'}`}
     </button>
-  </div>
+  </Bar>
 {/if}
 
 <style>
   .empty { text-align: center; padding: 2rem; }
   .err { color: var(--bad); }
   .small { font-size: .85rem; margin: 0; }
-  .bar { position: fixed; z-index: 15; left: var(--sidebar); right: 0; bottom: 0; display: grid; grid-template-columns: 1fr 2fr; gap: .6rem;
-    padding: .75rem 1rem calc(.75rem + env(safe-area-inset-bottom)); background: var(--card); border-top: 1px solid var(--border); }
-  .bar button { min-height: 52px; border-radius: 14px; font-size: 1.05rem; font-weight: 600; }
-  @media (max-width: 800px) {
-    .bar { left: 0; bottom: var(--tabs); padding-bottom: .75rem; }
-  }
 </style>

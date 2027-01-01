@@ -21,7 +21,12 @@ def by_month(s: Session, tag: TrackedTag) -> list[dict]:
             Suggestion.tracked_tag_id == tag.id, Suggestion.status.in_(("accepted", "rejected")), Suggestion.decided_at.is_not(None))):
         m = out.setdefault(at.strftime("%Y-%m"), {"accepted": 0, "rejected": 0})
         m[status] += 1
-    return [{"month": m, **n} for m, n in sorted(out.items())][-MONTHS:]
+    if not out:
+        return []
+    # Months without a decision are listed too, or the chart's time axis would lie.
+    year, month = map(int, max(out).split("-"))
+    months = [f"{(n := year * 12 + month - 1 - back) // 12}-{n % 12 + 1:02}" for back in range(MONTHS)][::-1]
+    return [{"month": m, **out.get(m, {"accepted": 0, "rejected": 0})} for m in months if m >= min(out)]
 
 
 def advice(s: Session, tag: TrackedTag) -> dict:

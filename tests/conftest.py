@@ -78,3 +78,17 @@ def world(pg):
     with pg.connect("world") as c:
         w.lib.load(c)
     return w
+
+
+@pytest.fixture(scope="session")
+def media(tmp_path_factory):
+    """Shared by all tests: the synthetic libraries are the same every time, and
+    writing thousands of files took most of each test's setup. Read-only."""
+    return tmp_path_factory.mktemp("media")
+
+
+@pytest.fixture
+def context(context):
+    """The browser tests': ten seconds is plenty, and the default of 30 makes a failure slow to show."""
+    context.set_default_timeout(10_000)
+    return context

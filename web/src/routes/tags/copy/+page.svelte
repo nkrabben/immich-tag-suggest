@@ -3,15 +3,17 @@
   import { onMount } from 'svelte';
   import { replaceState } from '$app/navigation';
   import { page } from '$app/state';
-  import { api } from '$lib/api';
+  import { api, PICK_MAX } from '$lib/api';
   import { refreshStatus, toast } from '$lib/stores.svelte';
+  import Bar from '$lib/Bar.svelte';
+  import Large from '$lib/Large.svelte';
+  import { Last } from '$lib/undo.svelte';
   import PhotoGrid from '$lib/PhotoGrid.svelte';
 
   // single: the category, where Sorting allows one tag per photo.
   type T = { id: string; name: string; copyable: boolean; single: string | null };
   type Listing = { videos: string[]; tags: T[]; photos: [string, string, number[]][] };
   type Plan = { add: number[]; drop: number[]; kept: number[] };
-  const MAX = 200; // the server's limit for one go
 
   let tags = $state.raw<T[]>([]);
   let videos = $state.raw(new Set<string>());
@@ -27,7 +29,7 @@
   let loading = $state(true);
   let saving = $state(false);
   let err = $state('');
-  let last = $state.raw<{ action: number; before: Map<string, number[]>; picked: Set<string>; source: string | null } | null>(null);
+  const last = new Last<{ action: number; before: Map<string, number[]>; picked: Set<string>; source: string | null }>();
   // Near-identical shots tagged differently, as a second way in.
   let view = $state<'all' | 'similar'>(page.url.searchParams.get('view') === 'similar' ? 'similar' : 'all');
   let alike = $state.raw<string[][] | null>(null); // null = still looking
@@ -35,7 +37,6 @@
   let simErr = $state('');
   let asked = 0; // only the newest answer counts
   let large = $state<string | null>(null);
-  let undoTimer: ReturnType<typeof setTimeout>;
 
   const has = (id: string) => on.get(id) ?? [];
   const days = $derived(new Map(photos));
@@ -133,18 +134,12 @@
     selected = s;
   }
 
-  function undoable(l: NonNullable<typeof last>) {
-    last = l;
-    clearTimeout(undoTimer);
-    undoTimer = setTimeout(() => (last = null), 29000); // the server allows 30 s
-  }
-
   async function fine(g: string[]) {
     if (saving) return;
     saving = true;
     try {
       const r = await api.post<any>('/api/copy/similar/ok', { asset_ids: g });
-      undoable({ action: r.action_id, before: new Map(), picked: new Set(), source: null });
+      last.set({ action: r.action_id, before: new Map(), picked: new Set(), source: null });
       if (source && g.includes(source)) stop();
       alike = (alike ?? []).filter((x) => x !== g);
       total -= 1;
@@ -212,7 +207,7 @@
       const remove = Object.fromEntries(ids.filter((id) => plans.get(id)!.drop.length).map((id) => [id, plans.get(id)!.drop.map((i) => tags[i].id)]));
       const r = await api.post<any>('/api/copy', { asset_ids: ids, tag_ids: chosen.map((i) => tags[i].id), remove });
       const at = new Map(tags.map((t, i) => [t.id, i]));
-      undoable({ action: r.action_id, before: new Map(ids.map((id) => [id, has(id)])), picked: selected, source });
+      last.set({ action: r.action_id, before: new Map(ids.map((id) => [id, has(id)])), picked: selected, source });
       const now = new Map(on);
       for (const [id, ts] of Object.entries<string[]>(r.tags)) now.set(id, ts.map((t) => at.get(t)).filter((i) => i !== undefined).sort((a, b) => a - b));
       on = now;
@@ -232,9 +227,9 @@
   }
 
   async function undo() {
-    if (!last || saving) return;
-    const l = last;
-    last = null;
+    if (saving) return;
+    const l = last.take();
+    if (!l) return;
     saving = true;
     try {
       await api.post('/api/sort/undo', { action_id: l.action });
@@ -277,7 +272,7 @@
 <div class="row top">
   <h1>Copy tags</h1>
   <div class="spacer"></div>
-  {#if last}<button onclick={undo} disabled={saving}>Undo</button>{/if}
+  {#if last.value}<button onclick={undo} disabled={saving}>Undo</button>{/if}
   <a class="muted" href="/tags">Back to tags</a>
 </div>
 
@@ -370,21 +365,19 @@
 {/if}
 
 {#if large}
-  <button class="large" aria-label="Close full screen" onclick={() => (large = null)}>
-    <img src="/api/thumb/{large}?size=preview" alt="" /><span>{@render details(large)}</span>
-  </button>
+  <Large asset={large} onclose={() => (large = null)}>{@render details(large)}</Large>
 {/if}
 
 {#if source && selected.size}
-  <div class="bar">
+  <Bar>
     <button onclick={() => (selected = new Set())} disabled={saving}>Clear</button>
-    <button class="primary" disabled={saving || !changing.length || changing.length > MAX} onclick={copy}>
-      {#if changing.length > MAX}{changing.length} picked: up to {MAX} at a time
+    <button class="primary" disabled={saving || !changing.length || changing.length > PICK_MAX} onclick={copy}>
+      {#if changing.length > PICK_MAX}{changing.length} picked: up to {PICK_MAX} at a time
       {:else if !changing.length}Nothing to copy
       {:else}Copy to {changing.length} photo{changing.length === 1 ? '' : 's'}{/if}
       {#if keeping}<span class="note">{keeping} keep{keeping === 1 ? 's' : ''} a different tag</span>{/if}
     </button>
-  </div>
+  </Bar>
 {/if}
 
 <style>
@@ -401,9 +394,6 @@
   .pick { min-height: 42px; }
   .pick.on { color: var(--primary); border-color: var(--primary); font-weight: 600; }
   .end { height: 6rem; }
-  .large { position: fixed; inset: 0; z-index: 50; display: flex; flex-direction: column; background: #000; color: #fff; border: none; border-radius: 0; padding: 0; cursor: zoom-out; }
-  .large img { width: 100%; flex: 1; min-height: 0; object-fit: contain; }
-  .large > span { padding: .8rem 1rem calc(.8rem + env(safe-area-inset-bottom)); text-align: left; }
   .top { margin-bottom: .75rem; }
   .top h1 { margin: 0; }
   .empty { text-align: center; padding: 2rem; }
@@ -427,12 +417,8 @@
   .kept { color: var(--warn); }
   .info { color: var(--primary); }
   .full { display: block; padding: .1rem 0; }
-  .bar { position: fixed; z-index: 15; left: var(--sidebar); right: 0; bottom: 0; display: grid; grid-template-columns: 1fr 2fr; gap: .6rem;
-    padding: .75rem 1rem calc(.75rem + env(safe-area-inset-bottom)); background: var(--card); border-top: 1px solid var(--border); }
-  .bar button { min-height: 52px; border-radius: 14px; font-size: 1.05rem; font-weight: 600; }
   .note { display: block; font-size: .75rem; font-weight: 400; }
   @media (max-width: 800px) {
     .from { top: 56px; }
-    .bar { left: 0; bottom: var(--tabs); padding-bottom: .75rem; }
   }
 </style>
