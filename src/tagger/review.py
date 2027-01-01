@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from datetime import datetime, timedelta
 
 from sqlalchemy import delete, func, select, update
@@ -145,10 +146,25 @@ def _undo(s: Session, writer: Writer, action_id: int | None) -> dict:
     if s.scalar(select(PendingWrite.id).where(PendingWrite.action_id == action.id, PendingWrite.status == "sending").limit(1)):
         raise UndoUnavailable("the app was interrupted during this action and is still checking what Immich has done")
 
+    undone, reverted, inverse = take_back(s, writer, action)
+    entry = new_action(s, "undo")
+    entry.undone = True  # an undo isn't undone, and nor is what came before it
+    log_writes(entry, inverse, [{"undoes": action.id}])
+    writer.send(s, inverse)  # adds go first: a changed tag is put back before its replacement goes
+    return {"undone": undone, "writes_reverted": reverted}
+
+
+def take_back(s: Session, writer: Writer, action: ActionLog, leave: Collection[int] = ()) -> tuple[int, int, list[PendingWrite]]:
+    """Make an action undone. leave: pending_write ids not to touch, nor what was
+    decided about those photos. Returns (suggestions put back, writes reverted or
+    dropped, the writes that do so), which the caller logs and sends."""
+    mirrors = set(s.scalars(select(TrackedTag.suggested_tag_id)))  # the app's own tags decide nothing
+    still = {w.asset_id for w in s.scalars(select(PendingWrite).where(PendingWrite.action_id == action.id))
+             if w.id in leave and w.immich_tag_id not in mirrors}
     if action.decision == "clear":
         undone, sugg = _unclear(s, action.suggestion_ids), []
     else:
-        sugg = list(s.scalars(select(Suggestion).where(Suggestion.id.in_(action.suggestion_ids))))
+        sugg = [sg for sg in s.scalars(select(Suggestion).where(Suggestion.id.in_(action.suggestion_ids))) if sg.asset_id not in still]
         undone = len(sugg)
     for sg in sugg:
         s.execute(
@@ -158,8 +174,9 @@ def _undo(s: Session, writer: Writer, action_id: int | None) -> dict:
                 Decision.source == "review",
             )
         )
-        sg.status, sg.decided_at = "pending", None
-    s.execute(delete(SortAnswer).where(SortAnswer.action_id == action.id))
+        active = s.get_one(TrackedTag, sg.tracked_tag_id).status == "active"
+        sg.status, sg.decided_at = "pending" if active else "expired", None
+    s.execute(delete(SortAnswer).where(SortAnswer.action_id == action.id, SortAnswer.asset_id.not_in(still)))
     s.execute(delete(TagKeep).where(TagKeep.action_id == action.id))
     s.execute(delete(SimilarOk).where(SimilarOk.action_id == action.id))
 
@@ -167,7 +184,8 @@ def _undo(s: Session, writer: Writer, action_id: int | None) -> dict:
     inverse: list[PendingWrite] = []
     for w in reversed(action.writes_performed):
         if "none" in w:  # Sort: the "none fits" answer this action replaced
-            s.add(SortAnswer(asset_id=w["asset_id"], category_id=w["none"], action_id=w["action_id"]))
+            if s.scalar(select(SortAnswer.id).where(SortAnswer.asset_id == w["asset_id"], SortAnswer.category_id == w["none"])) is None:
+                s.add(SortAnswer(asset_id=w["asset_id"], category_id=w["none"], action_id=w["action_id"]))
             continue
         if "seen" in w:  # Clear: which photos the tag had looked at
             tag = s.get(TrackedTag, w["tag"])
@@ -176,7 +194,7 @@ def _undo(s: Session, writer: Writer, action_id: int | None) -> dict:
                 tag.positives_at_full = w["base"]
             continue
         pw = s.get(PendingWrite, w["pending_write_id"])
-        if pw is None:
+        if pw is None or pw.id in leave:
             continue
         if pw.status in UNSENT:
             pw.status = "discarded"  # never sent, just drop it
@@ -198,5 +216,4 @@ def _undo(s: Session, writer: Writer, action_id: int | None) -> dict:
                 if sg.asset_id == pw.asset_id:
                     sg.mirrored = True
     action.undone = True
-    writer.send(s, inverse)  # adds go first: a changed tag is put back before its replacement goes
-    return {"undone": undone, "writes_reverted": reverted}
+    return undone, reverted, inverse

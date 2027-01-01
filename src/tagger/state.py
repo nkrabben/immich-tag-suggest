@@ -172,13 +172,13 @@ class ActionLog(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     suggestion_ids: Mapped[list] = mapped_column(JSON)
     decision: Mapped[str] = mapped_column(String)
-    # [{kind, immich_tag_id, asset_id, pending_write_id|None, applied: bool}]
+    # writes.log_writes, plus what review.take_back and history.listing read from it
     writes_performed: Mapped[list] = mapped_column(JSON, default=list)
     undone: Mapped[bool] = mapped_column(Boolean, default=False)
 
 
 class SortAnswer(Base):
-    """Sort (categories.py): what the user chose for a photo in one category."""
+    """Sort (sorting.py): what the user chose for a photo in one category."""
 
     __tablename__ = "sort_answer"
     __table_args__ = (UniqueConstraint("asset_id", "category_id"),)
@@ -304,6 +304,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "mistakes": None,  # {category: possible mistakes when last checked}, for Home
     "similar": None,  # similar shots tagged differently, when last checked, for Home
     "without_videos": [],  # tracked tags that have had a full pass since videos stopped being examples
+    "backup_keep": 14,  # daily snapshots of this database (backup.py); 0 = none
+    "backup_error": None,  # why the last one failed
     "dry_run": True,
     "model_fingerprint": None,
     "fingerprint_asset_ids": [],

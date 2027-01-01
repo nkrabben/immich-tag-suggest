@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 from .. import settle
 from ..categories import PICK_MAX
 from ..state import LostOk
-from ..writes import SafetyError
+from ..writes import SafetyError, log_writes, new_action
 from .context import Ctx, get_ctx
 
 router = APIRouter(prefix="/api/lost")
@@ -44,7 +44,9 @@ def restore(body: Pick, ctx: Ctx = Depends(get_ctx)) -> dict:
     try:
         with ctx.sessions.begin() as s:
             _known(ctx, s, body)
-            ws = ctx.writer.request(s, "tag_add", body.tag_id, body.asset_ids)
+            ws = ctx.writer.request(s, "tag_add", body.tag_id, body.asset_ids, hold=True)
+            log_writes(new_action(s, "restore"), ws)
+            ctx.writer.send(s, ws)
             bad = [w for w in ws if w.status == "failed"]
             return {"restored": len(ws) - len(bad), "queued": sum(w.status == "queued" for w in ws),
                     "failed": [{"asset_id": w.asset_id, "error": w.error_text} for w in bad]}

@@ -3,18 +3,18 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timedelta
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
+from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 from tzlocal import get_localzone
 
 from .runner import Runner, RunInProgress
 from .settle import EVERY, Follower
-from sqlalchemy import select
-
 from .state import TrackedTag, get_setting
 
 log = logging.getLogger(__name__)
@@ -117,8 +117,10 @@ def describe(expr: str) -> str:
 
 
 class Scheduler:
-    def __init__(self, runner: Runner, sessions: sessionmaker[Session], follower: Follower | None = None):
+    def __init__(self, runner: Runner, sessions: sessionmaker[Session], follower: Follower | None = None,
+                 snapshot: Callable[[], object] | None = None):
         self.follower = follower
+        self.snapshot = snapshot
         self.runner = runner
         self.sessions = sessions
         self.sched = BackgroundScheduler(timezone=get_localzone())
@@ -132,6 +134,10 @@ class Scheduler:
             log.error("schedule %r not usable, scheduled runs are off: %s", expr, e)
         if self.follower:
             self.sched.add_job(self.follower.fire, "interval", seconds=EVERY, id="follow-up", coalesce=True, max_instances=1)
+        if self.snapshot:
+            # Hourly, as it does nothing once the day has its snapshot: a box that is off at night gets one too.
+            self.sched.add_job(self.snapshot, "interval", hours=1, id="snapshot", coalesce=True, max_instances=1,
+                               next_run_time=datetime.now(UTC) + timedelta(minutes=1))
         self.sched.start()
 
     def reschedule(self, expr: str, tz: str | None = None) -> None:

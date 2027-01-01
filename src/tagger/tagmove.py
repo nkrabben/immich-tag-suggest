@@ -20,7 +20,6 @@ from .immich_db import ImmichDB, Provider
 from .runner import Runner
 from .settle import Follower
 from .state import (
-    ActionLog,
     DiscoveredTag,
     SortAnswer,
     TagKeep,
@@ -28,7 +27,7 @@ from .state import (
     get_setting,
     set_setting,
 )
-from .writes import SafetyError, Writer
+from .writes import SafetyError, Writer, new_action
 
 log = logging.getLogger(__name__)
 BATCH = 50  # photos per transaction, so other pages aren't kept waiting
@@ -169,14 +168,17 @@ class Mover:
             self.runner.lock.release()
 
     @staticmethod
-    def _close_undo(s: Session) -> None:
-        # Undoing an earlier action now could bring back a tag that has gone.
-        s.add(ActionLog(suggestion_ids=[], decision="move", writes_performed=[], undone=True))
+    def _close_undo(s: Session, p: Plan) -> int:
+        """Undoing an earlier action now could bring back a tag that has gone.
+        Returns the move's own entry in the history."""
+        a = new_action(s, "move")
+        a.undone, a.writes_performed = True, [{"moved": p.steps[0].old_value, "to": p.to}]
+        return a.id
 
     def _rename(self, p: Plan) -> dict:
         with self.sessions.begin() as s:
             self.writer.rename_tag(s, p.tag, p.name, p.to)
-            self._close_undo(s)
+            self._close_undo(s, p)
             self._names(s, {x.old: x.new_value for x in p.steps})
         return {"new_id": p.tag, "moved": 0, "kept": [], "deleted": 0}
 
@@ -190,7 +192,7 @@ class Mover:
     def _move(self, owner: str, p: Plan, delete_old: bool) -> dict:
         self.follower.wait()  # removals decided earlier may be about these tags
         with self.sessions.begin() as s:
-            self._close_undo(s)
+            entry = self._close_undo(s, p)
             s.commit()  # don't keep SQLite locked while Immich makes the tags
             made = {p.tag: p.parent}
             colors = self.writer.tag_colors()
@@ -217,6 +219,8 @@ class Mover:
                 with self.sessions.begin() as s:
                     assert x.new
                     writes = self.writer.swap(s, {x.new: part}, {x.old: part})
+                    for w in writes:
+                        w.action_id = entry
                     self.writer.send(s, writes)
                     adds = [w for w in writes if w.kind == "tag_add"]
                     bad = [w.error_text for w in adds if w.status == "failed"]

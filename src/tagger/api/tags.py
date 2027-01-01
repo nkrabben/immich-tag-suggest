@@ -12,6 +12,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
+from .. import quality
 from ..runner import counts_by_status, track_tag, untrack_tag
 from ..servers import split_key
 from ..state import DiscoveredTag, PendingWrite, RunTagStat, Server, Suggestion, TrackedTag, get_setting
@@ -193,9 +194,18 @@ def immich_tags(q: str = "", ctx: Ctx = Depends(get_ctx)) -> list[dict]:
             for t in tags if ql in t.value.lower()][:200]
 
 
+# ---- how good the suggestions are -------------------------------------------------
+
+@router.get("/tags/{tag_id}/quality")
+def tag_quality(tag_id: int, ctx: Ctx = Depends(get_ctx)) -> dict:
+    with ctx.sessions() as s:
+        t = _get_tag(s, tag_id)
+        return {"months": quality.by_month(s, t), "advice": quality.advice(s, t)}
+
+
 # ---- export -----------------------------------------------------------------------
 
-def _original_paths(ctx: Ctx, servers: dict[int, Server], keys: list[str]) -> dict[str, str]:
+def original_paths(ctx: Ctx, servers: dict[int, Server], keys: list[str]) -> dict[str, str]:
     by_server: dict[int | None, dict[str, str]] = {}
     for k in keys:
         sid, aid = split_key(k)
@@ -226,7 +236,7 @@ def matches_csv(tag_id: int, ctx: Ctx = Depends(get_ctx)) -> Response:
         users = ctx.users(s)
         name = t.name
         servers = {sv.id: sv for sv in s.scalars(select(Server))}
-    paths = _original_paths(ctx, servers, [r.asset_id for r in rows])
+    paths = original_paths(ctx, servers, [r.asset_id for r in rows])
     buf = io.StringIO()
     w = csv.writer(buf)
     w.writerow(["asset_id", "owner_id", "owner_name", "original_path", "score", "decided_at", "server"])

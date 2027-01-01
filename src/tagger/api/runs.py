@@ -48,6 +48,8 @@ def status(ctx: Ctx = Depends(get_ctx)) -> dict:
         banners = []
         if err := get_setting(s, "schema_error"):
             banners.append({"kind": "error", "id": "schema", "message": err})
+        if err := get_setting(s, "backup_error"):
+            banners.append({"kind": "error", "id": "backup", "message": f"No snapshot of this app's database today: {err}"})
         if at := get_setting(s, "banner_model_changed_at"):
             banners.append({"kind": "warning", "id": "model_changed",
                             "message": f"Immich's CLIP model changed ({at[:16]}): suggestions were reset and a full rescan ran."})

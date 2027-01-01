@@ -18,7 +18,7 @@ router = APIRouter(prefix="/api")
 # Settings the UI may see. Internal bookkeeping (fingerprints, owner id,
 # cached user list) stays server-side.
 PUBLIC_SETTINGS = ("schedule_cron", "timezone", "show_suggested_in_immich", "auto_track_min_photos", "dry_run", "exclude_tags",
-                   "skip_locked")
+                   "skip_locked", "backup_keep")
 
 
 @router.get("/pending-writes")
@@ -95,6 +95,7 @@ class SettingsIn(BaseModel):
     # Immich tag ids (the tag owner's); photos with these tags are skipped everywhere.
     exclude_tag_ids: list[str] | None = Field(default=None, max_length=200)
     skip_locked: bool | None = None  # the same for photos in the locked folder
+    backup_keep: int | None = Field(default=None, ge=0, le=365)  # daily snapshots; 0 = none
     # Required when turning dry run off with changes queued (spec §3).
     queued_writes: Literal["apply", "discard"] | None = None
 
@@ -102,7 +103,7 @@ class SettingsIn(BaseModel):
 @router.put("/settings")
 def put_settings(body: SettingsIn, ctx: Ctx = Depends(get_ctx)) -> dict:
     sent = body.model_fields_set
-    for f in ("schedule_cron", "show_suggested_in_immich", "dry_run", "exclude_tag_ids", "skip_locked"):
+    for f in ("schedule_cron", "show_suggested_in_immich", "dry_run", "exclude_tag_ids", "skip_locked", "backup_keep"):
         if f in sent and getattr(body, f) is None:
             raise HTTPException(422, f"{f} can't be null")
     if "schedule_cron" in sent:
@@ -127,6 +128,8 @@ def put_settings(body: SettingsIn, ctx: Ctx = Depends(get_ctx)) -> dict:
                 set_setting(s, "show_suggested_in_immich", body.show_suggested_in_immich)
             if "auto_track_min_photos" in sent:
                 set_setting(s, "auto_track_min_photos", body.auto_track_min_photos)
+            if "backup_keep" in sent:
+                set_setting(s, "backup_keep", body.backup_keep)
             if "skip_locked" in sent:
                 if get_setting(s, "skip_locked") and not body.skip_locked:
                     s.execute(update(TrackedTag).values(last_scored_seen_at=None))  # re-check them next run
