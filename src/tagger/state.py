@@ -21,9 +21,12 @@ from sqlalchemy import (
     create_engine,
     event,
     select,
+    update,
 )
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
+
+from . import migrate
 
 
 def utcnow() -> datetime:
@@ -120,14 +123,15 @@ class PendingWrite(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     kind: Mapped[str] = mapped_column(String)  # tag_add|tag_remove
     immich_tag_id: Mapped[str] = mapped_column(String)
-    asset_id: Mapped[str] = mapped_column(String)  # always a tag owner's asset
+    asset_id: Mapped[str] = mapped_column(String, index=True)  # always a tag owner's asset
+    action_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)  # action_log.id; None = not by the user
     # For a tag_remove that waits for added tags: the last tag_add it depends on.
     # For that tag_add: the one before it, and so on. Set only by Sort, Mistakes and Copy tags.
     decision_ref: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     # queued (dry run)|waiting (a removal, until earlier changes to the photo have
     # settled: settle.py)|applied|failed|discarded
-    status: Mapped[str] = mapped_column(String, default="queued")
+    status: Mapped[str] = mapped_column(String, default="queued", index=True)
     applied_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     error_text: Mapped[str | None] = mapped_column(Text, nullable=True)
 
@@ -321,10 +325,20 @@ def make_engine(path: Path | str) -> Engine:
         cur.execute("PRAGMA busy_timeout=5000")
         cur.close()
 
+    existed = str(path) != ":memory:" and migrate.upgrade(Path(path))
     Base.metadata.create_all(engine)
+    if not existed:
+        with engine.begin() as c:
+            c.exec_driver_sql(f"PRAGMA user_version = {len(migrate.STEPS)}")
     if str(path) != ":memory:":
         Path(path).chmod(0o600)  # may hold an API key and DB passwords
     return engine
+
+
+def close_interrupted_runs(s: Session) -> int:
+    """At startup nothing can be running: the app stopped in the middle of these."""
+    return s.execute(update(Run).where(Run.status == "running").values(
+        status="failed", finished_at=utcnow(), error_text="Interrupted: the app stopped during this run.")).rowcount
 
 
 def session_factory(engine: Engine) -> sessionmaker[Session]:

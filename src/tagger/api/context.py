@@ -66,7 +66,8 @@ class Ctx:
 def build(cfg: Config, immich_client: httpx.Client | None = None, sqlite_path: str | None = None) -> Ctx:
     cfg.data_dir.mkdir(parents=True, exist_ok=True)
     sessions = state.session_factory(state.make_engine(sqlite_path or cfg.sqlite_path))
-    with sessions() as s:
+    with sessions.begin() as s:
+        state.close_interrupted_runs(s)
         overrides, password_hash = state.get_setting(s, "connection"), state.get_setting(s, "password_hash")
     env_cfg, cfg = cfg, cfg.with_overrides(overrides or {})
     provider = Provider(cfg.db_conninfo)
