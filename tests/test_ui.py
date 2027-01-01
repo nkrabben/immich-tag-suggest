@@ -47,12 +47,20 @@ def png(w: int, h: int, rgb: tuple[int, int, int]) -> bytes:
             + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
 
 
+@pytest.fixture(scope="session")
+def media(tmp_path_factory):
+    """Shared by all tests: the synthetic libraries are the same every time, and
+    writing thousands of files took most of each test's setup. Read-only."""
+    return tmp_path_factory.mktemp("media")
+
+
 @pytest.fixture
-def server(pg, world, tmp_path):
-    media = tmp_path / "media"
+def server(pg, world, tmp_path, media):
     for i, a in enumerate(world.lib.assets.values()):
         for kind, (w, h) in (("thumbnail", (64, 48) if i % 3 else (36, 64)), ("preview", (320, 240))):
             p = media / f"thumbs/{a.owner}/{a.id[:2]}/{a.id}-{kind}.webp"
+            if p.exists():
+                continue
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_bytes(png(w, h, ((i * 37) % 200 + 30, (i * 91) % 200 + 30, (i * 53) % 200 + 30)))
 
