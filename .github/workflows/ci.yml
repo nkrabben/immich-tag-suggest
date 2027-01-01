@@ -1,0 +1,61 @@
+name: CI
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: web/package-lock.json }
+      - run: uv sync --locked
+      - run: uv run ruff check src tests
+      - run: npm ci && npm run check
+        working-directory: web
+
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: app
+            args: --ignore-glob=tests/*_ui.py
+          - name: browser
+            args: tests/test_ui.py tests/test_sort_ui.py tests/test_history_ui.py
+    name: test (${{ matrix.name }})
+    env:
+      OPENBLAS_NUM_THREADS: 1
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: web/package-lock.json }
+      - name: Postgres 17 with pgvector (the tests start their own)
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes postgresql-common
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install --yes postgresql-17 postgresql-17-pgvector
+          # Ahead of the runner's own, older Postgres.
+          echo /usr/lib/postgresql/17/bin >> "$GITHUB_PATH"
+      - name: A browser under the name the tests look for
+        run: sudo ln --symbolic "$(command -v google-chrome)" /usr/local/bin/chromium
+      - run: uv sync --locked
+      - run: npm ci && npm run build
+        working-directory: web
+      # The browser tests skip themselves without these two, which must not pass for a success here.
+      - run: command -v chromium && test -f web/build/index.html
+      - run: uv run pytest ${{ matrix.args }}
