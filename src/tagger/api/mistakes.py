@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from .. import categories
+from .. import mistakes as engine
 from ..categories import SortError
 from ..scorer import MIN_POSITIVES
 from ..state import get_setting, set_setting
@@ -44,7 +45,7 @@ def find(category: str, ctx: Ctx = Depends(get_ctx)) -> dict:
     with ctx.sessions() as s, ctx.provider.db() as db:
         owner = ctx.tag_owner(s)
         cat = _category(s, db, owner, category)
-        found = categories.mistakes(s, db, owner, cat)
+        found = engine.find(s, db, owner, cat)
     with ctx.sessions.begin() as s:
         set_setting(s, "mistakes", {**(get_setting(s, "mistakes") or {}), category: len(found)})
     url = ctx.cfg.public_url
@@ -69,10 +70,13 @@ class Settle(BaseModel):
 @router.post("/settle")
 def settle(body: Settle, ctx: Ctx = Depends(get_ctx)) -> dict:
     try:
-        with ctx.sessions.begin() as s, ctx.provider.db() as db:
-            owner = ctx.tag_owner(s)
-            cat = _category(s, db, owner, body.category)
-            r = categories.settle(s, db, ctx.writer, owner, cat, body.asset_id, body.tag_id, body.remove, body.add)
+        with ctx.sessions.begin() as s:
+            with ctx.provider.db() as db:  # given back before sending, which needs one too
+                owner = ctx.tag_owner(s)
+                cat = _category(s, db, owner, body.category)
+                if body.tag_id not in cat.options or (body.tag_id, body.asset_id) not in db.tag_links(owner, [body.tag_id]):
+                    raise SortError("The photo no longer has this tag. Reload the page.")
+            r = engine.settle(s, ctx.writer, cat, body.asset_id, body.tag_id, body.remove, body.add)
             counts = get_setting(s, "mistakes") or {}
             if counts.get(cat.id) and not r["error"]:
                 set_setting(s, "mistakes", {**counts, cat.id: counts[cat.id] - 1})

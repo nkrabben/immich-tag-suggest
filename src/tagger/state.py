@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -129,7 +131,7 @@ class PendingWrite(Base):
     # For that tag_add: the one before it, and so on. Set only by Sort, Mistakes and Copy tags.
     decision_ref: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
-    # queued (dry run)|waiting (a removal, until earlier changes to the photo have
+    # queued (dry run)|sending (now; writes.py)|waiting (a removal, until earlier changes to the photo have
     # settled: settle.py)|applied|failed|discarded
     status: Mapped[str] = mapped_column(String, default="queued", index=True)
     applied_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
@@ -137,6 +139,7 @@ class PendingWrite(Base):
 
 
 UNSENT = ("queued", "waiting")  # decided, but Immich doesn't know yet
+UNDERWAY = (*UNSENT, "sending")  # decided, and Immich's database may not show it yet
 
 
 class WriteCheck(Base):
@@ -341,8 +344,22 @@ def close_interrupted_runs(s: Session) -> int:
         status="failed", finished_at=utcnow(), error_text="Interrupted: the app stopped during this run.")).rowcount
 
 
-def session_factory(engine: Engine) -> sessionmaker[Session]:
-    return sessionmaker(engine, expire_on_commit=False)
+class Sessions(sessionmaker[Session]):
+    @contextmanager
+    def begin(self) -> Iterator[Session]:  # type: ignore[override]
+        """Commits at the end, rolls back on an error. Unlike SQLAlchemy's own, it
+        lets Writer commit in between: what is sent to Immich must be on record first."""
+        with self() as s:
+            try:
+                yield s
+                s.commit()
+            except BaseException:
+                s.rollback()
+                raise
+
+
+def session_factory(engine: Engine) -> Sessions:
+    return Sessions(engine, expire_on_commit=False)
 
 
 def get_setting(s: Session, key: str) -> Any:

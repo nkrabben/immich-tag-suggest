@@ -31,8 +31,8 @@ class Copy(BaseModel):
 def copy(body: Copy, ctx: Ctx = Depends(get_ctx)) -> dict:
     """Undo is the shared one, POST /api/sort/undo."""
     try:
-        with ctx.sessions.begin() as s, ctx.provider.db() as db:
-            return copying.copy(s, db, ctx.writer, ctx.tag_owner(s), body.asset_ids, body.tag_ids, body.remove)
+        with ctx.sessions.begin() as s:
+            return copying.copy(s, ctx.provider, ctx.writer, ctx.tag_owner(s), body.asset_ids, body.tag_ids, body.remove)
     except (SortError, SafetyError) as e:
         raise HTTPException(409, str(e))
 

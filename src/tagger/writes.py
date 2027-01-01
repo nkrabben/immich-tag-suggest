@@ -3,7 +3,18 @@
 Every intended write becomes a pending_write row, which doubles as the write
 audit log:
 - dry run: status=queued, nothing is sent; Apply/Discard decides later
-- live: sent immediately; status=applied or failed (with error_text)
+- live: saved as status=sending, then sent; then applied or failed (with error_text)
+
+How a change is sent, so that the log never misses what Immich was told:
+1. The caller requests its writes (swap, or request with hold) and records
+   everything else that belongs to the action: answers, the undo log.
+2. send() commits all that, and only then talks to Immich. SQLite is never
+   locked during a request to Immich, so a slow Immich can't block other pages.
+3. Each result is committed as it comes in. What is still "sending" after a
+   crash is compared with Immich's database by recover().
+One lock makes sure only one action at a time is sending or changing what was
+sent. It is taken with no SQLite transaction open (exclusive() commits first):
+the other way round, two threads could wait for each other.
 
 Safety rules enforced here, not left to callers:
 - writes only ever touch the tag owner's assets (owner checked against
@@ -23,18 +34,20 @@ Safety rules enforced here, not left to callers:
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Sequence
-from contextlib import AbstractContextManager
+import threading
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import AbstractContextManager, contextmanager
 from datetime import timedelta
 from itertools import groupby
 
+import psycopg
 from sqlalchemy import delete, select, tuple_
 from sqlalchemy.orm import Session
 
 from .config import Config
 from .immich_api import ImmichAPI, ImmichAuthError, ImmichError, WriteResult
-from .immich_db import ImmichDB
-from .state import PendingWrite, TrackedTag, WriteCheck, get_setting, set_setting, utcnow
+from .immich_db import ImmichDB, SchemaError
+from .state import ActionLog, PendingWrite, TrackedTag, WriteCheck, get_setting, set_setting, utcnow
 
 log = logging.getLogger(__name__)
 
@@ -68,6 +81,22 @@ def split_new_tag(tag_id: str) -> tuple[str, str] | None:
     return parent, name
 
 
+def new_action(s: Session, decision: str, suggestion_ids: Sequence[int] = ()) -> ActionLog:
+    action = ActionLog(suggestion_ids=list(suggestion_ids), decision=decision, writes_performed=[])
+    s.add(action)
+    s.flush()
+    return action
+
+
+def log_writes(action: ActionLog, writes: Sequence[PendingWrite], extra: Sequence[dict] = ()) -> None:
+    """What undo needs to take the action back. Call it before sending: what Immich
+    was told must be on record. extra: see review.undo."""
+    for w in writes:
+        w.action_id = action.id
+    action.writes_performed = [{"pending_write_id": w.id, "kind": w.kind, "immich_tag_id": w.immich_tag_id,
+                                "asset_id": w.asset_id} for w in writes] + list(extra)
+
+
 class Writer:
     def __init__(
         self,
@@ -82,6 +111,21 @@ class Writer:
         self.cfg = cfg
         self.api = api
         self.owner_lookup = owner_lookup
+        self._lock = threading.RLock()
+        self._inflight: set[int] = set()  # pending_write ids a thread of this process is taking care of
+
+    @contextmanager
+    def exclusive(self, s: Session) -> Iterator[None]:
+        """Nobody else sends, or changes what was sent, in here. Commits what s has
+        so far, and at the end. Read what you decide on inside, not before."""
+        s.commit()
+        with self._lock:
+            try:
+                yield
+                s.commit()
+            except BaseException:
+                s.rollback()
+                raise
 
     # ---- mode -----------------------------------------------------------------
 
@@ -97,6 +141,7 @@ class Writer:
         if self.dry_run(s):
             return placeholder(tag.id)
         self._check_owner_known(s)
+        s.commit()  # don't keep SQLite locked while Immich answers
         created = self.api.create_tag("suggested", parent_id=tag.immich_tag_id)
         tag.suggested_tag_id = created["id"]
         return tag.suggested_tag_id
@@ -150,7 +195,7 @@ class Writer:
         allow_real_remove: bool = False,
         hold: bool = False,
     ) -> list[PendingWrite]:
-        """hold: the caller sends these with send(), together with others."""
+        """hold: the caller sends these with send(), after recording what they belong to."""
         if kind not in ("tag_add", "tag_remove"):
             raise ValueError(kind)
         if not asset_ids:
@@ -160,24 +205,41 @@ class Writer:
             raise SafetyError(f"refusing to remove real tag {immich_tag_id} outside undo")
 
         refs = decision_ref if isinstance(decision_ref, dict) else dict.fromkeys(asset_ids, decision_ref)
+        dry = self.dry_run(s)
         rows = [
-            PendingWrite(kind=kind, immich_tag_id=immich_tag_id, asset_id=a, decision_ref=refs.get(a))
+            PendingWrite(kind=kind, immich_tag_id=immich_tag_id, asset_id=a, decision_ref=refs.get(a),
+                         status="queued" if dry else "sending")
             for a in asset_ids
         ]
         s.add_all(rows)
         s.flush()
-        if self.dry_run(s):
+        if dry:
             for r in rows:
                 log.info("dry run: would %s asset=%s tag=%s", kind, r.asset_id, immich_tag_id)
         elif not hold:
-            self._send(s, rows)
+            self.send(s, rows)
+        return rows
+
+    def swap(self, s: Session, add: Mapping[str, Sequence[str]], remove: Mapping[str, Sequence[str]]) -> list[PendingWrite]:
+        """Put tags on photos and take others off (tag -> photos). A removal is sent
+        only once every tag added to that photo here is on. Real tags: the caller
+        answers for the user having agreed. Not sent yet: log, then send()."""
+        rows: list[PendingWrite] = []
+        last: dict[str, int] = {}  # each added tag points to the one before, so a removal waits for all
+        for tag, on in add.items():
+            ws = self.request(s, "tag_add", tag, on, decision_ref=dict(last), hold=True)
+            rows += ws
+            last.update({w.asset_id: w.id for w in ws})
+        for tag, on in sorted(remove.items()):
+            rows += self.request(s, "tag_remove", tag, on, decision_ref=dict(last), allow_real_remove=True, hold=True)
         return rows
 
     def send(self, s: Session, rows: list[PendingWrite]) -> None:
-        """What was requested with hold=True. Added tags go first, a photo's all at once."""
-        if not self.dry_run(s):
-            for kind in ("tag_add", "tag_remove"):
-                self._send(s, [r for r in rows if r.kind == kind])
+        """What was requested with hold=True. Added tags go first, a photo's all at
+        once. Commits s: everything that belongs to these writes must be in it."""
+        rows = sorted((r for r in rows if r.status == "sending"), key=lambda r: r.kind)
+        if rows:
+            self._send(s, rows)
 
     # ---- queue ----------------------------------------------------------------
 
@@ -188,27 +250,66 @@ class Writer:
         """Send exactly the queued writes, in order. Called with dry run already off."""
         if self.dry_run(s):
             raise SafetyError("dry run is on; turn it off before applying")
-        rows = self.queued(s)
-        self._resolve_placeholders(s, rows)
-        self._send(s, rows)
+        # Before anything is committed: a refusal must leave it all as it was.
+        self._check_assets_owned(s, [r.asset_id for r in self.queued(s)])
+        with self.exclusive(s):
+            rows = self.queued(s)
+            self._resolve_placeholders(s, rows)
+            for r in rows:
+                r.status = "sending"
+            self._send(s, rows)
         return {
             "applied": sum(r.status in ("applied", "waiting") for r in rows),
             "failed": sum(r.status == "failed" for r in rows),
         }
 
     def discard_queue(self, s: Session) -> int:
-        rows = self.queued(s)
-        for r in rows:
-            r.status = "discarded"
+        with self.exclusive(s):
+            rows = self.queued(s)
+            for r in rows:
+                r.status = "discarded"
         return len(rows)
+
+    def recover(self, s: Session) -> None:
+        """Writes still "sending" that nobody is sending: the app stopped halfway.
+        Immich's database says what became of them."""
+        if self.library is None or s.scalar(select(PendingWrite.id).where(PendingWrite.status == "sending").limit(1)) is None:
+            return
+        with self.exclusive(s):
+            rows = [r for r in s.scalars(select(PendingWrite).where(PendingWrite.status == "sending"))
+                    if r.id not in self._inflight]
+            if not rows:
+                return
+            with self.library() as db:
+                on = db.links_among({r.immich_tag_id for r in rows}, [r.asset_id for r in rows])
+            for r in rows:
+                if ((r.immich_tag_id, r.asset_id) in on) == (r.kind == "tag_add"):
+                    r.status, r.applied_at = "applied", utcnow()
+                else:
+                    r.status, r.error_text = "failed", "The app stopped before Immich had confirmed this"
+                log.warning("left over from an interruption, now %s: %s asset=%s tag=%s", r.status, r.kind, r.asset_id, r.immich_tag_id)
 
     # ---- internals ------------------------------------------------------------
 
     def _send(self, s: Session, rows: list[PendingWrite]) -> None:
-        if not rows:
-            return
+        """rows: status "sending"."""
         # Re-check ownership right before sending: Apply may run long after queueing.
         self._check_assets_owned(s, [r.asset_id for r in rows])
+        ids = {r.id for r in rows}
+        self._inflight.update(ids)  # before the commit that shows them to recover()
+        try:
+            with self.exclusive(s):
+                try:
+                    self._send_in_order(s, rows)
+                except (psycopg.Error, SchemaError) as e:
+                    log.error("Immich's database went away while sending: %s", e)
+                    for r in rows:
+                        if r.status == "sending":
+                            r.status, r.error_text = "failed", "Immich's database couldn't be reached, so this may not have been done"
+        finally:
+            self._inflight.difference_update(ids)
+
+    def _send_in_order(self, s: Session, rows: list[PendingWrite]) -> None:
         follow = self._follows()
         if follow:
             self._supersede(s, rows)
@@ -226,6 +327,7 @@ class Writer:
 
     def _send_one_tag(self, s: Session, kind: str, tag_id: str, chunk: list[PendingWrite], follow: bool) -> None:
         ids = [r.asset_id for r in chunk]
+        s.commit()
         before = self._baseline(ids) if follow else {}
         try:
             results = self._call(kind, tag_id, ids)
@@ -308,6 +410,7 @@ class Writer:
                 continue
             for i in range(0, len(assets), APPLY_BATCH):
                 part = assets[i : i + APPLY_BATCH]
+                s.commit()
                 with self.library() as db:
                     had = db.links_among(tags, part)
                 before = self._baseline(part)
@@ -327,12 +430,15 @@ class Writer:
                     for r in by_asset[a]:
                         if (r.immich_tag_id, a) in have:
                             self._applied(s, r, (r.immich_tag_id, a) in had, before.get(a), True)
-        return sorted((r for r in rows if r.status == "queued"), key=lambda r: r.immich_tag_id)
+        return sorted((r for r in rows if r.status == "sending"), key=lambda r: r.immich_tag_id)
 
     def release(self, s: Session, rows: list[PendingWrite]) -> None:
         """Removals that waited long enough. Of several on one photo the first goes,
-        and the others wait for that one."""
-        self._send(s, rows)
+        and the others wait for that one. The caller is in exclusive()."""
+        for r in rows:
+            r.status = "sending"
+        if rows:
+            self._send(s, rows)
 
     def resend(self, s: Session, checks: list[WriteCheck], most: int) -> None:
         """Changes Immich has lost."""
@@ -349,6 +455,7 @@ class Writer:
         ready.sort(key=lambda c: (c.kind, c.immich_tag_id))
         for (kind, tag_id), grp in groupby(ready, key=lambda c: (c.kind, c.immich_tag_id)):
             part = list(grp)
+            s.commit()
             before = self._baseline([c.asset_id for c in part])
             try:
                 results, err = self._call(kind, tag_id, [c.asset_id for c in part]), ""
@@ -363,7 +470,7 @@ class Writer:
                     assert w is not None
                     w.status, w.error_text = "failed", "Immich lost this change, and then refused it: " + ((r and r.error) or err)
                     s.delete(c)
-        s.flush()
+        s.commit()
 
     @staticmethod
     def _may_send(s: Session, r: PendingWrite) -> bool:
@@ -381,6 +488,7 @@ class Writer:
     def _resolve_placeholders(self, s: Session, rows: list[PendingWrite]) -> None:
         made: dict[str, str] = {}
         failed: dict[str, str] = {}
+        s.commit()
         for r in rows:
             if new := split_new_tag(r.immich_tag_id):
                 key = r.immich_tag_id

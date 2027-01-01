@@ -181,7 +181,7 @@ def test_combine_keeps_old_tags_unless_told(mv):
 
 
 def test_locked_photos_keep_the_old_tag(mv, pg):
-    T, P = mv.T, mv.P
+    P = mv.P
     with pg.connect("moves") as c:
         c.execute("UPDATE asset SET visibility = 'locked' WHERE id = %s", (P["nude"],))
     mv.mock.locked_assets = {P["nude"]}
@@ -198,7 +198,6 @@ def test_locked_photos_keep_the_old_tag(mv, pg):
 
 
 def test_stops_when_immich_refuses_and_can_go_on(mv):
-    T, P = mv.T, mv.P
     real = mv.mock.handle
     import httpx
     mv.mock.handle = lambda req: httpx.Response(403, text="tag.asset missing") if req.url.path.endswith("/assets") else real(req)

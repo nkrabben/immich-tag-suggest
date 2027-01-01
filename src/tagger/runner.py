@@ -178,10 +178,12 @@ class Runner:
                             self._refresh_server_users(s, multi)
                             ctx.absent = set(s.scalars(select(Server.id).where(Server.enabled))) - set(multi.others)
                             self._update_embedded(s, ctx)
+                            s.commit()
                             ctx.videos = multi.videos()
                             self._remember_videos(s, ctx)
                             # 6. sync decisions
                             self._sync_decisions(s, db, ctx)
+                            s.commit()
                             # Excluded tags: drop pending suggestions, skip as candidates.
                             ctx.excluded = self.excluded_assets(s, multi, owner_id)
                             self.expire_excluded(s, ctx.excluded)
@@ -464,6 +466,7 @@ class Runner:
             plans[tag.id] = {"positives": positives, "decided": decided, "cands": cands}
 
         set_setting(s, "without_videos", sorted(clean))
+        s.commit()  # loading and training take a while: don't keep SQLite locked
         union = set().union(*(p["cands"] for p in plans.values()))
         t0 = time.monotonic()
         if len(union) > 0.8 * len(ctx.eligible):
@@ -563,9 +566,10 @@ class Runner:
         if get_setting(s, "show_suggested_in_immich"):
             own = [sg for sg in new if sg.writable]
             if own:
-                self.writer.request(s, "tag_add", self.writer.suggested_tag_id(s, tag), [sg.asset_id for sg in own])
+                mirror = self.writer.suggested_tag_id(s, tag)
                 for sg in own:
                     sg.mirrored = True
+                self.writer.request(s, "tag_add", mirror, [sg.asset_id for sg in own])
         return len(new)
 
     @staticmethod

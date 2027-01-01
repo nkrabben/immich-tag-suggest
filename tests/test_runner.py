@@ -148,8 +148,6 @@ def test_hidden_trashed_and_deleted_users_never_appear(app, world, dog_run):
 
 
 def test_suggested_child_never_counts(app, world, dog_run):
-    with app.sessions() as s:
-        tag = s.scalar(select(TrackedTag).where(TrackedTag.name == "Dog"))
     with app.provider.db() as db:
         pos = db.tag_asset_ids(world.a, world.tags["Dog"], include_descendants=True)
     assert not pos & set(world.groups["a_unrel"][:15])

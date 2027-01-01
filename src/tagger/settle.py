@@ -22,7 +22,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from .categories import links, own_photos
 from .immich_db import ImmichDB, Provider
-from .state import LostOk, PendingWrite, WriteCheck, get_setting, utcnow
+from .state import UNDERWAY, LostOk, PendingWrite, WriteCheck, get_setting, utcnow
 from .writes import HOLD, Writer
 
 log = logging.getLogger(__name__)
@@ -44,6 +44,7 @@ class Follower:
     def tick(self) -> None:
         with self._lock:
             with self.sessions() as s:
+                self.writer.recover(s)
                 assets = sorted({*s.scalars(select(WriteCheck.asset_id)),
                                  *s.scalars(select(PendingWrite.asset_id).where(PendingWrite.status == "waiting"))})
                 if not assets:
@@ -66,8 +67,10 @@ class Follower:
             log.warning("checking earlier changes failed: %s", e)
 
     def _look(self, s: Session, assets: list[str]) -> None:
-        # A write first: it takes SQLite's lock, so an undo can't come in between.
-        s.execute(update(WriteCheck).where(WriteCheck.asset_id.in_(assets)).values(tries=WriteCheck.tries))
+        with self.writer.exclusive(s):  # an undo mustn't come in between
+            self._follow_up(s, assets)
+
+    def _follow_up(self, s: Session, assets: list[str]) -> None:
         checks = list(s.scalars(select(WriteCheck).where(WriteCheck.asset_id.in_(assets)).order_by(WriteCheck.write_id)))
         owner, now = get_setting(s, "tag_owner_id"), utcnow()
         with self.provider.db() as db:
@@ -117,7 +120,7 @@ def lost(s: Session, db: ImmichDB, owner: str) -> dict[str, list[tuple[str, str]
     """tag -> (photo, taken) the app added it to, and that don't have it now.
     Taken off by the user or lost by Immich: that can't be told apart."""
     last: dict[tuple[str, str], PendingWrite] = {}
-    for w in s.scalars(select(PendingWrite).where(PendingWrite.status.in_(("applied", "waiting", "queued"))).order_by(PendingWrite.id)):
+    for w in s.scalars(select(PendingWrite).where(PendingWrite.status.in_(("applied", *UNDERWAY))).order_by(PendingWrite.id)):
         # A "noop" add found the tag already there, so it wasn't the app's. It doesn't
         # say anything about an earlier one either.
         if not (w.error_text or "").startswith("noop"):

@@ -21,7 +21,7 @@ from .state import (
     get_setting,
     utcnow,
 )
-from .writes import Writer
+from .writes import Writer, log_writes, new_action
 
 UNDO_WINDOW = timedelta(seconds=30)
 
@@ -34,6 +34,8 @@ def decide(s: Session, writer: Writer, ids: list[int], decision: str) -> dict:
     if decision not in ("accept", "reject"):
         raise ValueError(decision)
     sugg = list(s.scalars(select(Suggestion).where(Suggestion.id.in_(ids), Suggestion.status == "pending")))
+    # First, as it may ask Immich for the tag: nothing is decided yet.
+    mirror = {t: writer.suggested_tag_id(s, s.get_one(TrackedTag, t)) for t in {sg.tracked_tag_id for sg in sugg if sg.mirrored and sg.writable}}
     now = utcnow()
     label = "positive" if decision == "accept" else "negative"
     writes: list[PendingWrite] = []
@@ -51,23 +53,16 @@ def decide(s: Session, writer: Writer, ids: list[int], decision: str) -> dict:
         assert tag is not None
         own = [sg for sg in group if sg.writable]  # other users' photos: no Immich writes, ever
         if decision == "accept" and own:
-            writes += writer.request(s, "tag_add", tag.immich_tag_id, [sg.asset_id for sg in own])
+            writes += writer.request(s, "tag_add", tag.immich_tag_id, [sg.asset_id for sg in own], hold=True)
         mirrored = [sg for sg in own if sg.mirrored]
         if mirrored:
-            writes += writer.request(s, "tag_remove", writer.suggested_tag_id(s, tag), [sg.asset_id for sg in mirrored])
+            writes += writer.request(s, "tag_remove", mirror[tag_id], [sg.asset_id for sg in mirrored], hold=True)
             for sg in mirrored:
                 sg.mirrored = False
 
-    action = ActionLog(
-        suggestion_ids=[sg.id for sg in sugg],
-        decision=decision,
-        writes_performed=[
-            {"pending_write_id": w.id, "kind": w.kind, "immich_tag_id": w.immich_tag_id, "asset_id": w.asset_id}
-            for w in writes
-        ],
-    )
-    s.add(action)
-    s.flush()
+    action = new_action(s, decision, [sg.id for sg in sugg])
+    log_writes(action, writes)
+    writer.send(s, writes)
     failed = [w for w in writes if w.status == "failed"]
     return {
         "action_id": action.id,
@@ -89,6 +84,7 @@ def clear(s: Session, writer: Writer, tag_id: int | None = None) -> dict:
     if not rows:
         return {"cleared": 0}
     log: list[dict] = []
+    writes: list[PendingWrite] = []
 
     # A tag that hit its limit looks at its old photos again on every run, which
     # would bring these straight back. Go on from the photos known now; a full
@@ -114,11 +110,16 @@ def clear(s: Session, writer: Writer, tag_id: int | None = None) -> dict:
         own = [a for a in ids if owners.get(a) == me]
         if own:
             tag = s.get(TrackedTag, tid)
+            ws = writer.request(s, "tag_remove", writer.suggested_tag_id(s, tag), own, hold=True)
+            writes += ws
             log += [{"pending_write_id": w.id, "kind": w.kind, "immich_tag_id": w.immich_tag_id,
-                     "asset_id": w.asset_id, "suggestion_id": ids[w.asset_id]}
-                    for w in writer.request(s, "tag_remove", writer.suggested_tag_id(s, tag), own)]
+                     "asset_id": w.asset_id, "suggestion_id": ids[w.asset_id]} for w in ws]
 
-    s.add(ActionLog(suggestion_ids=[r[0] for r in rows], decision="clear", writes_performed=log))
+    action = new_action(s, "clear", [r[0] for r in rows])
+    for w in writes:
+        w.action_id = action.id
+    action.writes_performed = log
+    writer.send(s, writes)
     return {"cleared": len(rows)}
 
 
@@ -133,9 +134,16 @@ def _unclear(s: Session, ids: list[int]) -> int:
 def undo(s: Session, writer: Writer, action_id: int | None = None) -> dict:
     """Undo the most recent action, only within UNDO_WINDOW of it. action_id:
     only if that is still the most recent one."""
+    with writer.exclusive(s):  # a send that is going on finishes first
+        return _undo(s, writer, action_id)
+
+
+def _undo(s: Session, writer: Writer, action_id: int | None) -> dict:
     action = s.scalar(select(ActionLog).order_by(ActionLog.id.desc()).limit(1))
     if action is None or action_id not in (None, action.id) or action.undone or utcnow() - action.created_at > UNDO_WINDOW:
         raise UndoUnavailable("nothing to undo (only the last action, within 30 s)")
+    if s.scalar(select(PendingWrite.id).where(PendingWrite.action_id == action.id, PendingWrite.status == "sending").limit(1)):
+        raise UndoUnavailable("the app was interrupted during this action and is still checking what Immich has done")
 
     if action.decision == "clear":
         undone, sugg = _unclear(s, action.suggestion_ids), []
@@ -156,7 +164,7 @@ def undo(s: Session, writer: Writer, action_id: int | None = None) -> dict:
     s.execute(delete(SimilarOk).where(SimilarOk.action_id == action.id))
 
     reverted = 0
-    # Last first: a changed tag is put back before its replacement goes.
+    inverse: list[PendingWrite] = []
     for w in reversed(action.writes_performed):
         if "none" in w:  # Sort: the "none fits" answer this action replaced
             s.add(SortAnswer(asset_id=w["asset_id"], category_id=w["none"], action_id=w["action_id"]))
@@ -178,8 +186,8 @@ def undo(s: Session, writer: Writer, action_id: int | None = None) -> dict:
         elif pw.status == "applied":
             # Inverse write. Removing a real tag is allowed here because this
             # action added it.
-            inverse = "tag_remove" if pw.kind == "tag_add" else "tag_add"
-            writer.request(s, inverse, pw.immich_tag_id, [pw.asset_id], allow_real_remove=inverse == "tag_remove")
+            kind = "tag_remove" if pw.kind == "tag_add" else "tag_add"
+            inverse += writer.request(s, kind, pw.immich_tag_id, [pw.asset_id], allow_real_remove=kind == "tag_remove", hold=True)
             reverted += 1
         # failed: nothing reached Immich, nothing to revert
         if pw.kind == "tag_remove":
@@ -190,4 +198,5 @@ def undo(s: Session, writer: Writer, action_id: int | None = None) -> dict:
                 if sg.asset_id == pw.asset_id:
                     sg.mirrored = True
     action.undone = True
+    writer.send(s, inverse)  # adds go first: a changed tag is put back before its replacement goes
     return {"undone": undone, "writes_reverted": reverted}

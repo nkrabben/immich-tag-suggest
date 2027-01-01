@@ -5,15 +5,16 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from .categories import GROUP_MAX, GROUP_MINUTES, GROUP_SIMILARITY, SortError, _below, every_category, links, log_writes, own_photos
-from .immich_db import ImmichDB, ImmichTag
-from .state import ActionLog, PendingWrite, SimilarOk, get_setting
-from .writes import Writer, split_new_tag
+from .categories import SortError, below, every_category, links, own_photos
+from .immich_db import ImmichDB, ImmichTag, Provider
+from .similar import GAP, similarity
+from .state import PendingWrite, SimilarOk, get_setting
+from .writes import Writer, log_writes, new_action, split_new_tag
 
 
 @dataclass
@@ -29,7 +30,7 @@ def tags(s: Session, db: ImmichDB, owner: str) -> Tags:
     conf = get_setting(s, "sort") or {}
     # These say something about handling the photo, not about what is in it.
     marks = [conf.get("tag_id"), *(t["id"] for t in get_setting(s, "exclude_tags") or [])]
-    no = {x for m in marks if m in out for x in (m, *_below(out, m))}
+    no = {x for m in marks if m in out for x in (m, *below(out, m))}
     one = set(conf.get("category_ids", [])) - set(conf.get("multi_ids", []))
     single = {o: c.id for c in every_category(s, out) if c.id in one for o in c.options}
     for tag in s.scalars(select(PendingWrite.immich_tag_id).where(
@@ -56,22 +57,23 @@ def listing(s: Session, db: ImmichDB, owner: str) -> dict:
             "photos": [(a, taken[:10], sorted(on.get(a, ()))) for a, taken in photos]}
 
 
-def copy(s: Session, db: ImmichDB, writer: Writer, owner: str, assets: Iterable[str], chosen: Iterable[str],
+def copy(s: Session, provider: Provider, writer: Writer, owner: str, assets: Iterable[str], chosen: Iterable[str],
          remove: dict[str, list[str]]) -> dict:
     """Add the chosen tags. Where a category takes one tag and the photo has
     another, it keeps its own, unless remove (asset -> tags the user saw would
     go) covers it."""
     assets, chosen = list(dict.fromkeys(assets)), list(dict.fromkeys(chosen))
-    t = tags(s, db, owner)
-    if any(c not in t.copyable for c in chosen):
-        raise SortError("One of these tags is gone, or can't be copied. Reload the page.")
-    mine = own_photos(s, db, owner)
-    if any(a not in mine for a in assets):
-        raise SortError("Some of these photos are gone, or skipped now. Reload the page.")
-    has: dict[str, set[str]] = {a: set() for a in assets}
-    for tag, asset in links(s, db, owner, t.all):
-        if asset in has:
-            has[asset].add(tag)
+    with provider.db() as db:  # given back before sending, which needs one too
+        t = tags(s, db, owner)
+        if any(c not in t.copyable for c in chosen):
+            raise SortError("One of these tags is gone, or can't be copied. Reload the page.")
+        mine = own_photos(s, db, owner)
+        if any(a not in mine for a in assets):
+            raise SortError("Some of these photos are gone, or skipped now. Reload the page.")
+        has: dict[str, set[str]] = {a: set() for a in assets}
+        for tag, asset in links(s, db, owner, t.all):
+            if asset in has:
+                has[asset].add(tag)
 
     add: dict[str, list[str]] = {c: [] for c in chosen}
     off: dict[str, list[str]] = {}
@@ -87,19 +89,10 @@ def copy(s: Session, db: ImmichDB, writer: Writer, owner: str, assets: Iterable[
             for x in others:
                 off.setdefault(x, []).append(a)
 
-    action = ActionLog(suggestion_ids=[], decision="copy", writes_performed=[])
-    s.add(action)
-    s.flush()
-    writes: list[PendingWrite] = []
-    last: dict[str, int] = {}  # a removal waits for every tag added to the photo
-    for tag, on in add.items():
-        ws = writer.request(s, "tag_add", tag, on, decision_ref=dict(last), hold=True)
-        writes += ws
-        last.update({w.asset_id: w.id for w in ws})
-    for tag, on in sorted(off.items()):
-        writes += writer.request(s, "tag_remove", tag, on, decision_ref=dict(last), allow_real_remove=True, hold=True)
-    writer.send(s, writes)
+    action = new_action(s, "copy")
+    writes = writer.swap(s, add, off)
     log_writes(action, writes)
+    writer.send(s, writes)
     for w in writes:
         if w.status != "failed":
             (has[w.asset_id].add if w.kind == "tag_add" else has[w.asset_id].discard)(w.immich_tag_id)
@@ -132,14 +125,13 @@ def similar(s: Session, db: ImmichDB, owner: str) -> list[list[str]]:
     doesn't mean they show the same."""
     on = _copyable_tags(s, db, owner)
     none: frozenset[str] = frozenset()
-    gap = timedelta(minutes=GROUP_MINUTES)
     runs: list[list[tuple[str, datetime]]] = []
     videos = db.videos()
     for asset, taken in sorted(own_photos(s, db, owner).items(), key=lambda p: (p[1], p[0])):
         if asset in videos:
             continue
         at = datetime.fromisoformat(taken)
-        if runs and at - runs[-1][-1][1] <= gap:
+        if runs and at - runs[-1][-1][1] <= GAP:
             runs[-1].append((asset, at))
         else:
             runs.append([(asset, at)])
@@ -152,17 +144,15 @@ def similar(s: Session, db: ImmichDB, owner: str) -> list[list[str]]:
         while runs and (not part or sum(map(len, part)) + len(runs[-1]) <= CHUNK):
             part.append(runs.pop())
         ids, mat = db.embeddings([a for r in part for a, _ in r])
-        row = {a: i for i, a in enumerate(ids)}
+        vec = dict(zip(ids, mat))
         for r in part:
             groups: list[tuple[datetime, list[str]]] = []
             for a, at in r:
-                if a not in row:
+                if a not in vec:
                     continue
-                # Compared with a group's first photo, so a slow pan can't chain into one.
-                near = [g for g in groups if at - g[0] <= gap and len(g[1]) < GROUP_MAX]
-                sims = [float(mat[row[a]] @ mat[row[g[1][0]]]) for g in near]
-                if sims and max(sims) >= GROUP_SIMILARITY:
-                    near[sims.index(max(sims))][1].append(a)
+                near = [(sim, g[1]) for g in groups if at - g[0] <= GAP and (sim := similarity(vec, a, g[1])) is not None]
+                if near:
+                    max(near, key=lambda n: n[0])[1].append(a)
                 else:
                     groups.append((at, [a]))
             found += [g for g in groups if len({on.get(a, none) for a in g[1]}) > 1]
@@ -172,8 +162,6 @@ def similar(s: Session, db: ImmichDB, owner: str) -> list[list[str]]:
 
 def accept(s: Session, db: ImmichDB, owner: str, assets: list[str]) -> int:
     """These may differ: don't list them again unless a tag changes. Returns the action, for undo."""
-    action = ActionLog(suggestion_ids=[], decision="similar", writes_performed=[])
-    s.add(action)
-    s.flush()
+    action = new_action(s, "similar")
     s.add(SimilarOk(key=_key(assets, _copyable_tags(s, db, owner)), action_id=action.id))
     return action.id

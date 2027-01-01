@@ -10,9 +10,10 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
-from tagger import categories, config
+from tagger import chooser, config
 from tagger.api.context import build
 from tagger.app import create_app
+from tagger.scorer import l2_normalize
 from tagger.state import PendingWrite
 from tests.mock_immich import MockImmich
 from tests.pg import Library
@@ -342,7 +343,7 @@ def test_change_a_tag_already_set_live(sc, sw, half_done):
     r = save(choices={place: [city], subject: [dog]}, edit={place: [beach]})
     assert r["applied"] == 3 and did() == [("PUT", city), ("PUT", dog), ("DELETE", beach)]  # tags go on before any comes off
     undo(r)
-    assert has() == {beach} and did()[3:] == [("DELETE", dog), ("PUT", beach), ("DELETE", city)]
+    assert has() == {beach} and did()[3] == ("PUT", beach) and set(did()[4:]) == {("DELETE", dog), ("DELETE", city)}  # back on before any comes off
     r = save(choices={place: [], subject: []}, edit={place: [beach]})  # take it off
     assert has() == set()
     undo(r)
@@ -688,13 +689,13 @@ def test_empty_tags(sc, sw, pg):
 
 def test_train_edge_cases():
     rng = np.random.default_rng(0)
-    v = lambda c, n: categories.l2_normalize(c + 0.3 * rng.normal(size=(n, 16)))  # noqa: E731
+    v = lambda c, n: l2_normalize(c + 0.3 * rng.normal(size=(n, 16)))  # noqa: E731
     a, b = np.eye(16)[0], np.eye(16)[1]
-    assert categories.train({"x": v(a, 2)}) is None
-    one = categories.train({"x": v(a, 5), "y": v(b, 2)})
+    assert chooser.train({"x": v(a, 2)}) is None
+    one = chooser.train({"x": v(a, 5), "y": v(b, 2)})
     assert one.tags == ["x"] and one.rank(v(a, 1))[0] == (["x"], None)  # nothing to compare with
-    two = categories.train({"x": v(3 * a, 5), "y": v(3 * b, 5)})
-    assert two.rank(categories.l2_normalize(np.stack([a, b, np.eye(16)[7]])))[2][1] is None  # like neither
+    two = chooser.train({"x": v(3 * a, 5), "y": v(3 * b, 5)})
+    assert two.rank(l2_normalize(np.stack([a, b, np.eye(16)[7]])))[2][1] is None  # like neither
     assert [r[0][0] for r in two.rank(np.stack([a, b]))] == ["x", "y"]
 
 

@@ -22,7 +22,6 @@ from .settle import Follower
 from .state import (
     ActionLog,
     DiscoveredTag,
-    PendingWrite,
     SortAnswer,
     TagKeep,
     TrackedTag,
@@ -192,6 +191,7 @@ class Mover:
         self.follower.wait()  # removals decided earlier may be about these tags
         with self.sessions.begin() as s:
             self._close_undo(s)
+            s.commit()  # don't keep SQLite locked while Immich makes the tags
             made = {p.tag: p.parent}
             colors = self.writer.tag_colors()
             parents = self._parents(owner)
@@ -215,9 +215,10 @@ class Mover:
             for i in range(0, len(photos), BATCH):
                 part = photos[i : i + BATCH]
                 with self.sessions.begin() as s:
-                    adds = self.writer.request(s, "tag_add", x.new, part)
-                    self.writer.request(s, "tag_remove", x.old, part, allow_real_remove=True,
-                                        decision_ref={w.asset_id: w.id for w in adds})
+                    assert x.new
+                    writes = self.writer.swap(s, {x.new: part}, {x.old: part})
+                    self.writer.send(s, writes)
+                    adds = [w for w in writes if w.kind == "tag_add"]
                     bad = [w.error_text for w in adds if w.status == "failed"]
                 if len(bad) == len(part):  # not about single photos: no use going on
                     raise MoveError(f"Stopped after {moved} photos, nothing lost: {bad[0]}. Doing the same again goes on from here.")

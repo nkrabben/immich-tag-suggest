@@ -5,7 +5,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
-from .. import categories, review
+from .. import categories, review, sorting
 from ..categories import SortError
 from ..state import get_setting, set_setting
 from ..writes import SafetyError
@@ -85,12 +85,12 @@ def photos(cursor: str | None = None, limit: int = 40, category: str | None = No
         if cursor:
             taken, _, asset = cursor.partition("|")
             rest = [p for p in rest if (p[1], p[0]) < (taken, asset)]
-        units, more = categories.next_units(db, cats, lib, rest, limit, (get_setting(s, "sort") or {}).get("group", True))
+        units, more = sorting.next_units(db, cats, lib, rest, limit, (get_setting(s, "sort") or {}).get("group", True))
         last = next((p for p in rest if units and p[0] == units[-1].photos[-1]), None)
-        return _batch(ctx, sc, lib, units, len(categories.still_tagged(s, db, owner, sc, lib)), f"{last[1]}|{last[0]}" if more and last else None)
+        return _batch(ctx, sc, lib, units, len(sorting.still_tagged(s, db, owner, sc, lib)), f"{last[1]}|{last[0]}" if more and last else None)
 
 
-def _batch(ctx: Ctx, sc: categories.Scope, lib: categories.Library, units: list[categories.Unit], still_tagged: int,
+def _batch(ctx: Ctx, sc: categories.Scope, lib: categories.Library, units: list[sorting.Unit], still_tagged: int,
            next_: str | None) -> dict:
     url = ctx.cfg.public_url
     cats = sc.cats
@@ -132,7 +132,7 @@ def all_photos(category: str | None = None, year: str | None = None, ctx: Ctx = 
             return {"configured": False}
         lib = categories.library(s, db, owner, sc.photos, sc.cats)
         return {"configured": True, "tag": sc.title, "total": lib.total, "left": len(lib.photos),
-                "still_tagged": len(categories.still_tagged(s, db, owner, sc, lib)),
+                "still_tagged": len(sorting.still_tagged(s, db, owner, sc, lib)),
                 "photos": [(a, t[:10]) for a, t in lib.photos],
                 "videos": [a for a, _ in lib.photos if a in lib.videos]}
 
@@ -158,7 +158,7 @@ def picked(body: Picked, ctx: Ctx = Depends(get_ctx)) -> dict:
         photos = [p for p in lib.photos if p[0] in want]
         if len(photos) < len(want):
             raise HTTPException(409, "Some of these photos are already sorted. Reload the page.")
-        units, _ = categories.next_units(db, sc.cats, lib, photos, 1, False, as_one=True)
+        units, _ = sorting.next_units(db, sc.cats, lib, photos, 1, False, as_one=True)
         return _batch(ctx, sc, lib, units, 0, None)
 
 
@@ -201,7 +201,7 @@ def save(body: Save, ctx: Ctx = Depends(get_ctx)) -> dict:
                 lib = categories.library(s, db, owner, sc.photos, sc.cats)
                 # Photos listed because of a child tag don't have the tag itself.
                 carrying = {a for _, a in db.tag_links(owner, [sc.untag])} if sc.untag else set()
-            return categories.save(s, ctx.writer, sc.tags, sc.cats, lib, body.asset_ids,
+            return sorting.save(s, ctx.writer, sc.tags, sc.cats, lib, body.asset_ids,
                                    {c: _list(v) for c, v in body.choices.items()},
                                    {c: _list(v) for c, v in body.new_tags.items()}, sc.untag, carrying,
                                    body.edit, set(sc.photos))
@@ -219,8 +219,8 @@ def untag(ctx: Ctx = Depends(get_ctx)) -> dict:
                 sc = categories.scope(s, db, owner)
                 if sc is None or not sc.untag:
                     raise SortError("Removing the tag is off in Settings → Sorting")
-                photos = categories.still_tagged(s, db, owner, sc, categories.library(s, db, owner, sc.photos, sc.cats))
-            return categories.untag_leftovers(s, ctx.writer, sc, photos)
+                photos = sorting.still_tagged(s, db, owner, sc, categories.library(s, db, owner, sc.photos, sc.cats))
+            return sorting.untag_leftovers(s, ctx.writer, sc, photos)
     except (SortError, SafetyError) as e:
         raise HTTPException(409, str(e))
 
