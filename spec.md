@@ -567,7 +567,8 @@ fixture embeddings), Playwright smoke test for Review.
   clustered fixture embeddings, plus a mocked Immich API. The real-Immich
   Phase 0 checks (locked-photo tag writes, thumbnail paths and mount
   mapping, endpoint names in /api/spec.json, sidecar tag writes, tag
-  rename support) go in PHASE0.md for the user to run on the Immich host.
+  rename support) are for the user to do on the Immich host: README, "First
+  checks against a real Immich".
 - Dockerfile and docker-compose.yml are written here but can only be built
   and run on a host with Docker.
 - UI uses SvelteKit 2 (not 3): SvelteKit 3 needs Node >= 22.17 and

@@ -42,7 +42,7 @@ It needs these permissions:
 | `tag.delete` | optional: delete the old tag after moving it |
 | `asset.read`, `asset.view` | asset details, thumbnail fallback |
 | `user.read` | `/api/users/me`, to identify the tag owner |
-| `job.read` | check that smart search has finished |
+| `job.read` | optional: pause while smart search is being redone. Immich only allows this for an admin's key; without it, runs go ahead |
 
 Permission names change between Immich versions, so check them against your
 server's `/api/spec.json`.

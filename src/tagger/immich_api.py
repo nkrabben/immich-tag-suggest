@@ -5,7 +5,7 @@ live) is decided one level up, in writes.py; nothing else should call the
 tag/untag methods directly.
 
 Endpoint names follow Immich's OpenAPI spec as of v1.13x/v2; verify against
-/api/spec.json on the target instance (PHASE0.md).
+/api/spec.json on the target instance.
 """
 
 from __future__ import annotations
@@ -117,14 +117,19 @@ class ImmichAPI:
         v = self._get("/api/server/version")
         return f"{v.get('major')}.{v.get('minor')}.{v.get('patch')}"
 
-    def smart_search_running(self) -> bool:
-        """True if Immich's smart-search (CLIP) queue has active or waiting jobs."""
+    def smart_search_running(self) -> bool | None:
+        """True if Immich's smart-search (CLIP) queue has active or waiting jobs.
+        None: can't tell, as only an admin's key may look at the queues."""
         try:
-            data = self._get("/api/jobs")
-        except ImmichError as e:
-            if "HTTP 404" not in str(e):
-                raise
-            data = self._get("/api/queues")  # newer Immich renamed jobs → queues
+            try:
+                data = self._get("/api/jobs")
+            except ImmichError as e:
+                if "HTTP 404" not in str(e):
+                    raise
+                data = self._get("/api/queues")  # newer Immich renamed jobs → queues
+        except ImmichAuthError as e:
+            log.warning("can't see whether smart search is running, going on without: %s", e)
+            return None
         q: Any = None
         if isinstance(data, dict):
             q = data.get("smartSearch")

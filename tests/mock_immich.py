@@ -21,6 +21,7 @@ class MockImmich:
     owner_id: str = field(default_factory=lambda: str(uuid.uuid4()))
     version: tuple[int, int, int] = (2, 3, 1)
     smart_search_active: bool = False
+    admin: bool = True  # only an admin's key may look at the job queues
     tags: dict[str, dict] = field(default_factory=dict)  # id -> {id, name, value, parentId}
     tag_assets: dict[str, set[str]] = field(default_factory=dict)  # tag id -> asset ids
     locked_assets: set[str] = field(default_factory=set)  # tag writes -> no_permission
@@ -58,6 +59,8 @@ class MockImmich:
         if p == "/api/server/version":
             a, b, c = self.version
             return httpx.Response(200, json={"major": a, "minor": b, "patch": c})
+        if p == "/api/jobs" and not self.admin:
+            return httpx.Response(403, json={"message": "Forbidden"})
         if p == "/api/jobs":
             return httpx.Response(200, json={"smartSearch": {
                 "jobCounts": {"active": int(self.smart_search_active), "waiting": 0},

@@ -87,6 +87,9 @@ def _check(ctx: Ctx, cfg: Config) -> tuple[dict, str | None]:
             me = api.me()
             owner = me["id"]
             im = Result(True, f"Immich {api.server_version()}, tags of {me.get('name') or me.get('email')}.")
+            if api.smart_search_running() is None:
+                im.message += (" This key can't see Immich's job queues (that takes an admin's key with job.read), "
+                               "so runs don't pause while smart search is being redone.")
         except (ImmichError, httpx.HTTPError, httpx.InvalidURL, ValueError, KeyError, TypeError, AttributeError) as e:
             im = Result(False, f"Can't use the Immich API: {short(e)}")
     try:

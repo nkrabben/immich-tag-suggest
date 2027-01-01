@@ -243,7 +243,7 @@ class Servers:
         if api is None:
             return False
         try:
-            return api.smart_search_running()
+            return bool(api.smart_search_running())
         except (ImmichError, httpx.HTTPError, ValueError):
             return False  # the key may lack job.read; the model check still applies
 

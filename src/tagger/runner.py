@@ -154,7 +154,8 @@ class Runner:
                     s.commit()
 
                     # 2. Fingerprint + smart-search job
-                    regenerating = self.api.smart_search_running()
+                    # Unknown (None) counts as no: the model check below still catches a changed model.
+                    regenerating = bool(self.api.smart_search_running())
                     set_setting(s, "embeddings_regenerating", regenerating)
                     full = run.full
                     if not regenerating:
@@ -370,8 +371,8 @@ class Runner:
                 log.info("tag renamed in Immich: %s -> %s", tag.name, t.value)
                 tag.name = t.value
                 # The /suggested child is linked by parentId; Immich derives its
-                # full value from the parent, so nothing to write. PHASE0.md
-                # has a check for this on the real instance.
+                # full value from the parent, so nothing to write. The README's
+                # first checks include this.
 
     def _sync_decisions(self, s: Session, db: ImmichDB, ctx: _Ctx) -> None:
         """Own photos only: a pending suggestion that now has the real tag in

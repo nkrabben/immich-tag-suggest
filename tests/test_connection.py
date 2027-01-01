@@ -135,3 +135,13 @@ def test_timezone(start):
         assert c.put("/api/settings", json={"timezone": "Asia/Tokyo"}).json()["timezone"] == "Asia/Tokyo"
         p = c.get("/api/settings/cron-preview", params={"expr": "0 3 * * *"}).json()
         assert p["next"][0].endswith("T03:00:00+09:00")
+
+
+def test_key_of_a_non_admin_can_run(start, pg):
+    with start(AUTH_DISABLED="true", IMMICH_URL="http://immich", IMMICH_API_KEY="test-key", **pg.env("world")) as c:
+        assert "job queues" not in c.post("/api/connection/test", json={}).json()["immich"]["message"]
+        c.mock.admin = False
+        t = c.post("/api/connection/test", json={}).json()["immich"]
+        assert t["ok"] and "job queues" in t["message"]
+        c.ctx.runner.run_now()
+        assert c.get("/api/status").json()["last_run"]["status"] == "success"
