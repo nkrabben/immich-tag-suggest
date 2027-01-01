@@ -10,9 +10,10 @@ web UI, and accepted ones get the real tag in Immich.
   thumbs folder, mounted read-only. The library (originals) is never mounted.
 - **Writes:** only through the Immich API, only tags, only for the tag
   owner's photos on the main server, and only once dry run is off.
-- **State:** SQLite in the `tagger-data` volume (`/data/tagger.db`).
+- **State:** SQLite in the `tagger-data` volume (`/data/tagger.db`), with daily
+  snapshots next to it (`/data/backups`).
 
-Full design: [spec.md](spec.md).
+How it works inside: [docs/design.md](docs/design.md). The original plan: [spec.md](spec.md).
 
 ## Setup
 
@@ -73,7 +74,8 @@ Open `http://<host>:8080`, choose a password with the setup code, then fill in
 **Settings → Connection**: Immich address, API key, and the database role from
 step 1. "Test connection" says what's wrong if something is.
 
-To update: `git pull && docker compose up -d --build`.
+To update: `git pull && docker compose up -d --build`. If the update changes the
+app's database, the old one is first copied to `/data/backups/before-step-N.db`.
 
 ### Settings in `.env` instead
 
@@ -155,7 +157,8 @@ the app sets a hand-picked threshold back to auto.
 | **Review** | Is this tag right? *Matches*: photos that may belong to a tracked tag. *Mistakes*: photos whose tag looks wrong |
 | **Tags** | How complete is the library? The tag tree, coverage, and each tag's own settings |
 
-Settings (the gear) also holds runs and the dry-run queue.
+Settings (the gear) also holds runs, the dry-run queue, the change history, and
+snapshots and export.
 
 ### Clearing the review list
 
@@ -304,6 +307,46 @@ or neither. A tag you keep is remembered as right and not asked about again;
 **Skip** decides nothing. When a tag is swapped, the old one goes only once Immich
 has confirmed the new ones. Expect some of the finds to be fine as they are.
 
+### Change history
+
+**Settings → Change history** lists everything the app did to tags, newest first,
+also for one tag or one photo (paste its link from Immich). **Take back** works long
+after the 30 seconds of Undo. It leaves alone what has changed again since, and what
+is gone. Cleared lists and moved tags can't be taken back here.
+
+### Is the threshold right?
+
+A tracked tag's page shows how many of its suggestions you accepted each month. After
+30 reviewed suggestions it also says whether another threshold would have served you
+better, with a button to use it. It can only judge what it showed you: if you accept nearly
+everything it suggests a lower threshold, but not which.
+
+## Snapshots, restore and export
+
+Once a day the app copies its own database to `/data/backups`, checks the copy, and
+writes its SHA-256 next to it. It keeps 14; change that, or write one now, under
+**Settings → Snapshots and export**. They are on the same disk as the original, so include the
+volume in your own backup. They hold the Immich API key and passwords.
+
+To go back to a snapshot, on the Docker host:
+
+```bash
+docker compose stop
+docker compose run --rm --no-deps --entrypoint sh tag-suggester -c '
+  cd /data/backups && sha256sum --check tagger-2027-01-01.db.sha256 &&
+  mkdir -p /data/replaced && mv /data/tagger.db* /data/replaced/ &&
+  cp tagger-2027-01-01.db /data/tagger.db'
+docker compose up -d
+```
+
+This brings back what the app knew that day. Tags in Immich don't change.
+
+The same page exports, as CSV or JSON and without any keys:
+- **Tag changes:** every tag put on or taken off a photo by this app, when, by which
+  action, and whether Immich did it
+- **Decisions:** what Immich doesn't know: suggestions accepted and rejected, "None" answers,
+  tags you confirmed as right
+
 ## Auth
 
 One shared password, which gives a signed cookie valid for 30 days. On first
@@ -364,8 +407,11 @@ The tests need Postgres 17 with pgvector and Chromium installed locally
 uv sync
 cd web && npm ci && npm run build && cd ..
 uv run pytest
+uv run ruff check src tests && (cd web && npm run check)
 AUTH_DISABLED=true DATA_DIR=./data uv run tagger
 ```
+
+GitHub runs the same on each push (`.github/workflows/ci.yml`).
 
 ## Limitations
 
